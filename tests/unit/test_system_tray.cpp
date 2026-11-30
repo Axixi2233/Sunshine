@@ -22,7 +22,9 @@
 
   // local includes
   #include <src/branding.h>
+  #include <src/config.h>
   #include <src/system_tray.h>
+  #include <src/utility.h>
 
   #if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     // lib includes
@@ -78,30 +80,30 @@ namespace {
     const auto &tray_data = system_tray::tray_data_for_testing();
     ASSERT_NE(tray_data.menu, nullptr);
 
-    EXPECT_STREQ(tray_data.menu[0].text, branding::open_label);
+    const bool chinese = config::sunshine.locale == "zh";
+    EXPECT_STREQ(tray_data.menu[0].text, chinese ? "打开 StarCore 星核" : branding::open_label);
     EXPECT_NE(tray_data.menu[0].cb, nullptr);
     EXPECT_STREQ(tray_data.menu[1].text, "-");
     EXPECT_EQ(tray_data.menu[1].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[2].text, "Donate");
+    EXPECT_STREQ(tray_data.menu[2].text, chinese ? "支持项目" : "Donate");
     EXPECT_EQ(tray_data.menu[2].submenu, nullptr);
     EXPECT_NE(tray_data.menu[2].cb, nullptr);
     EXPECT_STREQ(tray_data.menu[3].text, "-");
 
   #ifdef _WIN32
-    EXPECT_STREQ(tray_data.menu[4].text, "Reset Display Device Config");
+    EXPECT_STREQ(tray_data.menu[4].text, chinese ? "重置后台账号" : "Reset Web UI Account");
     EXPECT_NE(tray_data.menu[4].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[5].text, "Restart");
+    EXPECT_STREQ(tray_data.menu[5].text, chinese ? "重置显示设备设置" : "Reset Display Device Config");
     EXPECT_NE(tray_data.menu[5].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[6].text, "Quit");
-    EXPECT_NE(tray_data.menu[6].cb, nullptr);
-    EXPECT_EQ(tray_data.menu[7].text, nullptr);
+    constexpr int restart_index = 6;
   #else
-    EXPECT_STREQ(tray_data.menu[4].text, "Restart");
-    EXPECT_NE(tray_data.menu[4].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[5].text, "Quit");
-    EXPECT_NE(tray_data.menu[5].cb, nullptr);
-    EXPECT_EQ(tray_data.menu[6].text, nullptr);
+    constexpr int restart_index = 4;
   #endif
+    EXPECT_STREQ(tray_data.menu[restart_index].text, chinese ? "重启" : "Restart");
+    EXPECT_NE(tray_data.menu[restart_index].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[restart_index + 1].text, chinese ? "退出" : "Quit");
+    EXPECT_NE(tray_data.menu[restart_index + 1].cb, nullptr);
+    EXPECT_EQ(tray_data.menu[restart_index + 2].text, nullptr);
   }
 
   /**
@@ -231,6 +233,18 @@ TEST_F(SystemTrayTest, UpdatesAreIgnoredBeforeInitialization) {
   EXPECT_EQ(tray_data.notification_icon, nullptr);
   EXPECT_EQ(tray_data.notification_cb, nullptr);
   EXPECT_EQ(system_tray::end_tray(), 0);
+}
+
+TEST_F(SystemTrayTest, MenuUsesConfiguredLanguage) {
+  const auto original_locale = config::sunshine.locale;
+  const auto restore_locale = util::fail_guard([&] {
+    config::sunshine.locale = original_locale;
+  });
+  for (const auto *locale : {"zh", "en"}) {
+    config::sunshine.locale = locale;
+    system_tray::reset_tray_data_for_testing();
+    verify_menu();
+  }
 }
 
   #ifndef _WIN32

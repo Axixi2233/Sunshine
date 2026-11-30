@@ -6,6 +6,7 @@
 
 // standard includes
 #include <filesystem>
+#include <fstream>
 #include <utility>
 
 // lib includes
@@ -48,6 +49,7 @@ namespace http {
 
   std::string unique_id;  ///< Unique ID.
   net::net_e origin_web_ui_allowed;  ///< Origin web ui allowed.
+  std::mutex state_file_mutex;
 
   /**
    * @brief Load persisted HTTP credentials and initialize shared request state.
@@ -84,6 +86,7 @@ namespace http {
    * @return 0 on success, non-zero on failure.
    */
   int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool run_our_mouth) {
+    const std::lock_guard lock(state_file_mutex);
     pt::ptree outputTree;
 
     if (fs::exists(file)) {
@@ -99,9 +102,16 @@ namespace http {
     outputTree.put("username", username);
     outputTree.put("salt", salt);
     outputTree.put("password", util::hex(crypto::hash(password + salt)).to_string());
+    const fs::path pending_file(file + "." + salt + ".tmp");
     try {
-      pt::write_json(file, outputTree);
+      std::ofstream output(pending_file);
+      output.exceptions(std::ios::failbit | std::ios::badbit);
+      pt::write_json(output, outputTree);
+      output.close();
+      fs::rename(pending_file, file);
     } catch (std::exception &e) {
+      std::error_code ignored;
+      fs::remove(pending_file, ignored);
       BOOST_LOG(error) << "error writing to the credentials file, perhaps try this again as an administrator? Details: "sv << e.what();
       return -1;
     }
@@ -114,6 +124,7 @@ namespace http {
    * @brief Check whether the Web UI credentials file exists and is readable.
    */
   bool user_creds_exist(const std::string &file) {
+    const std::lock_guard lock(state_file_mutex);
     if (!fs::exists(file)) {
       return false;
     }
@@ -135,12 +146,16 @@ namespace http {
    * @brief Reload the Web UI credentials from disk.
    */
   int reload_user_creds(const std::string &file) {
+    const std::lock_guard lock(state_file_mutex);
     pt::ptree inputTree;
     try {
       pt::read_json(file, inputTree);
-      config::sunshine.username = inputTree.get<std::string>("username");
-      config::sunshine.password = inputTree.get<std::string>("password");
-      config::sunshine.salt = inputTree.get<std::string>("salt");
+      auto username = inputTree.get<std::string>("username");
+      auto password = inputTree.get<std::string>("password");
+      auto salt = inputTree.get<std::string>("salt");
+      config::sunshine.username = std::move(username);
+      config::sunshine.password = std::move(password);
+      config::sunshine.salt = std::move(salt);
     } catch (std::exception &e) {
       BOOST_LOG(error) << "loading user credentials: "sv << e.what();
       return -1;

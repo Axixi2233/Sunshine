@@ -274,6 +274,8 @@
             name: "Network",
             options: {
               "upnp": "disabled",
+              "tailcat_remote_play": "false",
+              "tailcat_derp_map": "",
               "address_family": "ipv4",
               "bind_address": "",
               "port": 47989,
@@ -505,6 +507,8 @@
 
         // create a temp copy of this.config to use for the post request
         let config = this.serialize();
+        delete config.tailcat_remote_play;
+        delete config.tailcat_derp_map;
 
         // delete default values from this.config
         this.tabs.forEach(tab => {
@@ -528,8 +532,8 @@
             'Content-Type': 'application/json'
           },
           body: JSON.stringify(config),
-        }).then((r) => {
-          if (r.status === 200) {
+        }).then(async (r) => {
+          if (r.ok && (await r.json()).status) {
             this.saved = true
             return this.saved
           }

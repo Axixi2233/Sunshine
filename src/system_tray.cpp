@@ -34,6 +34,8 @@
     #define WIN32_LEAN_AND_MEAN
     #include <accctrl.h>
     #include <aclapi.h>
+    #include <Windows.h>
+    #include <wincred.h>
   #elif defined(__APPLE__) || defined(__MACH__)
     #include <CoreFoundation/CoreFoundation.h>
     #include <dispatch/dispatch.h>
@@ -41,6 +43,7 @@
   #endif
 
   // standard includes
+  #include <array>
   #include <atomic>
   #include <chrono>
   #include <csignal>
@@ -55,12 +58,16 @@
 
   // local includes
   #include "branding.h"
+  #include "config.h"
   #include "confighttp.h"
   #include "display_device.h"
   #include "logging.h"
   #include "platform/common.h"
   #include "process.h"
   #include "src/entry_handler.h"
+  #ifdef _WIN32
+    #include "platform/windows/utf_utils.h"
+  #endif
 
 using namespace std::literals;
 
@@ -108,6 +115,54 @@ namespace system_tray {
     std::ignore = display_device::reset_persistence();
   }
 
+  #ifdef _WIN32
+  /**
+   * @brief Prompt on the Windows desktop to replace the Web UI account.
+   * @param item Tray action that opened the prompt.
+   */
+  void tray_reset_web_credentials_cb([[maybe_unused]] struct tray_menu *item) {
+    const bool chinese = config::sunshine.locale == "zh";
+    const auto title = chinese ? L"重置后台账号" : L"Reset Web UI Account";
+    CREDUI_INFOW prompt {};
+    prompt.cbSize = sizeof(prompt);
+    prompt.pszCaptionText = title;
+    prompt.pszMessageText = chinese ?
+      L"请设置 StarCore 星核后台的新账号和密码。确认后旧账号和已有网页登录会话将失效。" :
+      L"Enter a new StarCore Web UI username and password. Confirming will invalidate the old login and sign out existing browser sessions.";
+
+    std::wstring username(CREDUI_MAX_USERNAME_LENGTH + 1, L'\0');
+    std::wstring password(CREDUI_MAX_PASSWORD_LENGTH + 1, L'\0');
+    const auto clear_password = util::fail_guard([&] {
+      SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));
+    });
+    const auto result = CredUIPromptForCredentialsW(
+      &prompt, L"StarCore Web UI", nullptr, 0, username.data(), static_cast<ULONG>(username.size()), password.data(), static_cast<ULONG>(password.size()), nullptr,
+      CREDUI_FLAGS_GENERIC_CREDENTIALS | CREDUI_FLAGS_ALWAYS_SHOW_UI | CREDUI_FLAGS_DO_NOT_PERSIST
+    );
+    if (result == ERROR_CANCELLED) {
+      return;
+    }
+    if (result != NO_ERROR) {
+      BOOST_LOG(warning) << "Could not open the account reset prompt: "sv << result;
+      MessageBoxW(nullptr, chinese ? L"无法打开重置账号窗口。" : L"Could not open the account reset window.", title, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+      return;
+    }
+    username.resize(username.find(L'\0'));
+    password.resize(password.find(L'\0'));
+    auto new_user = utf_utils::to_utf8(username);
+    auto new_password = utf_utils::to_utf8(password);
+    const auto clear_new_password = util::fail_guard([&] {
+      SecureZeroMemory(new_password.data(), new_password.size());
+    });
+    const auto saved = confighttp::reset_web_credentials(new_user, new_password);
+    if (!saved) {
+      MessageBoxW(nullptr, chinese ? L"无法保存新账号。请填写账号和密码，账号中不能包含冒号。" : L"Could not save the new account. Enter a username and password. The username cannot contain a colon.", title, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+      return;
+    }
+    launch_ui("/login");
+  }
+  #endif
+
   void tray_restart_cb([[maybe_unused]] struct tray_menu *item) {
     BOOST_LOG(info) << "Restarting from system tray"sv;
 
@@ -129,25 +184,32 @@ namespace system_tray {
     lifetime::exit_sunshine(0, true);
   }
 
-  // Tray menu
+  /**
+   * @brief Build the persistent tray menu in the configured language.
+   * @param chinese Whether to use the Chinese labels.
+   * @return Null-terminated tray menu entries in display order.
+   */
+  static auto tray_menu_items(bool chinese) {
+    return std::to_array<struct tray_menu>({
+      {.text = chinese ? "打开 StarCore 星核" : branding::open_label, .cb = tray_open_ui_cb},
+      {.text = "-"},
+      {.text = chinese ? "支持项目" : "Donate", .cb = tray_credits_cb},
+      {.text = "-"},
+  #ifdef _WIN32
+      {.text = chinese ? "重置后台账号" : "Reset Web UI Account", .cb = tray_reset_web_credentials_cb},
+      {.text = chinese ? "重置显示设备设置" : "Reset Display Device Config", .cb = tray_reset_display_device_config_cb},
+  #endif
+      {.text = chinese ? "重启" : "Restart", .cb = tray_restart_cb},
+      {.text = chinese ? "退出" : "Quit", .cb = tray_quit_cb},
+      {.text = nullptr}
+    });
+  }
+
+  static auto menu = tray_menu_items(false);  ///< Menu storage retained by the tray library.
   static struct tray tray = {
     .icon = TRAY_ICON,
     .tooltip = branding::display_name,
-    .menu =
-      (struct tray_menu[]) {
-        // todo - use boost/locale to translate menu strings
-        {.text = branding::open_label, .cb = tray_open_ui_cb},
-        {.text = "-"},
-        {.text = "Donate", .cb = tray_credits_cb},
-        {.text = "-"},
-  // Currently display device settings are only supported on Windows
-  #ifdef _WIN32
-        {.text = "Reset Display Device Config", .cb = tray_reset_display_device_config_cb},
-  #endif
-        {.text = "Restart", .cb = tray_restart_cb},
-        {.text = "Quit", .cb = tray_quit_cb},
-        {.text = nullptr}
-      },
+    .menu = menu.data(),
     .iconPathCount = 4,
     .allIconPaths = {TRAY_ICON, TRAY_ICON_LOCKED, TRAY_ICON_PLAYING, TRAY_ICON_PAUSING},
   };
@@ -162,6 +224,7 @@ namespace system_tray {
   }
 
   void reset_tray_data_for_testing() {
+    menu = tray_menu_items(config::sunshine.locale == "zh");
     tray.icon = tray.allIconPaths[0];
     tray.tooltip = branding::display_name;
     tray.notification_icon = nullptr;
@@ -302,6 +365,7 @@ namespace system_tray {
     tray.icon = tray.allIconPaths[0];
   #endif
 
+    menu = tray_menu_items(config::sunshine.locale == "zh");
     tray_set_log_callback(qt_log_to_boost);
 
     tray_set_app_info(PROJECT_NAME, branding::display_name, PROJECT_FQDN);

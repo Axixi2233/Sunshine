@@ -7,6 +7,17 @@ set(CPACK_NSIS_DISPLAY_NAME "StarCore星核")
 set(CPACK_NSIS_PACKAGE_NAME "StarCore星核")
 install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
 
+set(SUNSHINE_TAILCAT_DIR "" CACHE PATH "Directory of the optional Windows Tailcat runtime built by tools/tailcat/build-native.ps1")
+if(SUNSHINE_TAILCAT_DIR)
+    foreach(_tailcat_file libtailcat.dll LICENSE.tailcat LICENSE.go-qrcode)
+        if(NOT EXISTS "${SUNSHINE_TAILCAT_DIR}/${_tailcat_file}")
+            message(FATAL_ERROR "SUNSHINE_TAILCAT_DIR is missing ${_tailcat_file}")
+        endif()
+    endforeach()
+    install(FILES "${SUNSHINE_TAILCAT_DIR}/libtailcat.dll" DESTINATION "." COMPONENT application)
+    install(FILES "${SUNSHINE_TAILCAT_DIR}/LICENSE.tailcat" "${SUNSHINE_TAILCAT_DIR}/LICENSE.go-qrcode" DESTINATION "licenses/Tailcat" COMPONENT application)
+endif()
+
 # Hardening: include zlib1.dll (loaded via LoadLibrary() in openssl's libcrypto.a)
 install(FILES "${ZLIB}" DESTINATION "." COMPONENT application)
 

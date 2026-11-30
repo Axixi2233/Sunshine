@@ -28,6 +28,7 @@
 #include "httpcommon.h"
 #include "logging.h"
 #include "network.h"
+#include "remote_play.h"
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "platform/mic_uplink.h"
@@ -279,6 +280,7 @@ namespace nvhttp {
    * @brief Persist the current state to its backing store.
    */
   void save_state() {
+    const std::lock_guard lock(http::state_file_mutex);
     pt::ptree root;
 
     if (fs::exists(config::nvhttp.file_state)) {
@@ -319,6 +321,7 @@ namespace nvhttp {
    * @brief Load state from its backing store.
    */
   void load_state() {
+    const std::lock_guard lock(http::state_file_mutex);
     if (!fs::exists(config::nvhttp.file_state)) {
       BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
       http::unique_id = uuid_util::uuid_t::generate().string();
@@ -470,7 +473,7 @@ namespace nvhttp {
     launch_session->continuous_audio = util::from_view(get_arg(args, "continuousAudio", "0"));
     launch_session->gcmap = (int) util::from_view(get_arg(args, "gcmap", "0"));
     launch_session->enable_hdr = util::from_view(get_arg(args, "hdrMode", "0"));
-    launch_session->usbip_mode = get_arg(args, "usbipMode", "0") == "1";
+    launch_session->usbip_mode = get_arg(args, "usbipMode", "0") == "1" && !net::is_tailcat_peer(boost::asio::ip::make_address(peer));
 
     if (auto virtual_display_it = args.find("virtualDisplay"s); virtual_display_it != std::end(args)) {
       switch (util::from_view(virtual_display_it->second)) {
@@ -828,6 +831,12 @@ namespace nvhttp {
       response->close_connection_after_response = true;
     });
 
+    if (net::is_tailcat_peer(request->remote_endpoint().address())) {
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "Pair directly with Sunshine before using remote play");
+      return;
+    }
+
     auto args = request->parse_query_string();
     if (args.find("uniqueid"s) == std::end(args)) {
       tree.put("root.<xmlattr>.status_code", 400);
@@ -1010,6 +1019,9 @@ namespace nvhttp {
     tree.put("root.uniqueid", http::unique_id);
     tree.put("root.HttpsPort", net::map_port(PORT_HTTPS));
     tree.put("root.ExternalPort", net::map_port(PORT_HTTP));
+    if (net::is_tailcat_peer(request->remote_endpoint().address())) {
+      tree.put("root.axiTailcatRemotePlay", 1);
+    }
     tree.put("root.MaxLumaPixelsHEVC", video::active_hevc_mode > 1 ? "1869449984" : "0");
 
     // Only include the MAC address for requests sent from paired clients over HTTPS.
@@ -1630,9 +1642,27 @@ namespace nvhttp {
     };
     std::jthread ssl {accept_and_run, &https_server};
     std::jthread tcp {accept_and_run, &http_server};
+    std::jthread tailcat_start;
+#ifdef _WIN32
+    if (config::sunshine.tailcat_remote_play && !clean_slate) {
+      remote_play::configure((platf::appdata() / "tailcat-bindings.json").string(), http::unique_id, port_http, config::sunshine.tailcat_derp_map);
+      tailcat_start = std::jthread {[] {
+        // The Web UI can retry a failed startup.
+        if (!remote_play::manage("start").value("status", false)) {
+          BOOST_LOG(warning) << "Remote Play runtime is unavailable";
+        }
+      }};
+    }
+#endif
 
     // Wait for any event
     shutdown_event->view();
+#ifdef _WIN32
+    if (tailcat_start.joinable()) {
+      tailcat_start.join();
+      remote_play::manage("stop");
+    }
+#endif
 
     https_server.stop();
     http_server.stop();

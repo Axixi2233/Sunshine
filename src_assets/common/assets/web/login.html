@@ -19,7 +19,11 @@
               <input id="password" name="password" type="password" class="form-control" autocomplete="current-password" v-model="password" required :disabled="loading">
             </div>
             <div v-if="error" class="alert alert-danger" role="alert">{{ $t(error) }}</div>
-            <button type="submit" class="btn btn-primary w-100" :disabled="loading">{{ $t(loading ? 'login.signing_in' : 'logout.login') }}</button>
+            <div class="d-flex flex-wrap align-items-center gap-2">
+              <button type="submit" class="btn btn-primary flex-grow-1" :disabled="loading">{{ $t(loading ? 'login.signing_in' : 'logout.login') }}</button>
+              <button type="button" class="btn btn-link" :aria-expanded="showRecoveryHelp" aria-controls="account-recovery-help" @click="showRecoveryHelp = !showRecoveryHelp">{{ $t('login.forgot_credentials') }}</button>
+            </div>
+            <p v-show="showRecoveryHelp" id="account-recovery-help" class="form-text mt-3 mb-0">{{ $t('login.recovery_help') }}</p>
           </form>
         </div></div>
       </div>
@@ -36,7 +40,7 @@
   loadAutoTheme();
   const app = createApp({
     components: { NavbarSimple },
-    data: () => ({ username: '', password: '', loading: false, error: '' }),
+    data: () => ({ username: '', password: '', loading: false, error: '', showRecoveryHelp: false }),
     methods: {
       /** @brief Submit credentials without persisting them in browser storage. */
       async login() {

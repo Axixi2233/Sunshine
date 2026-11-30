@@ -26,6 +26,7 @@
 #include "logging.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#include "remote_play_settings.h"
 #include "rtsp.h"
 #include "utility.h"
 
@@ -1042,6 +1043,37 @@ namespace config {
     return vars;
   }
 
+  std::string update_remote_play_settings(std::string_view contents, const remote_play_settings_t &settings) {
+    std::string result;
+    const auto end = contents.end();
+    for (auto pos = contents.begin(); pos != end;) {
+      auto [next, option] = parse_option(pos, end);
+      if (next != end && *next == '\r') {
+        ++next;
+      }
+      if (next != end && *next == '\n') {
+        ++next;
+      }
+      if (!option || (option->first != "tailcat_remote_play" && option->first != "tailcat_derp_map")) {
+        result.append(pos, next);
+      } else {
+        // Keep preceding blank lines while dropping the indentation of the removed entry.
+        const auto start = std::find_if_not(pos, next, whitespace);
+        const auto prefix_end = std::find_if(std::make_reverse_iterator(start), std::make_reverse_iterator(pos), endline).base();
+        result.append(pos, prefix_end);
+      }
+      pos = next;
+    }
+    if (!result.empty() && result.back() != '\n') {
+      result += '\n';
+    }
+    result += settings.enabled ? "tailcat_remote_play = enabled\n" : "tailcat_remote_play = disabled\n";
+    if (!settings.derp_map.empty()) {
+      result += "tailcat_derp_map = " + settings.derp_map + '\n';
+    }
+    return result;
+  }
+
   /**
    * @brief Consume a string setting from the parsed configuration map.
    *
@@ -1321,6 +1353,14 @@ namespace config {
     }
 
     input = to_bool(tmp);
+  }
+
+  remote_play_settings_t read_remote_play_settings(std::string_view contents) {
+    auto vars = parse_config(contents);
+    remote_play_settings_t result {sunshine_t {}.tailcat_remote_play, {}};
+    bool_f(vars, "tailcat_remote_play", result.enabled);
+    string_f(vars, "tailcat_derp_map", result.derp_map);
+    return result;
   }
 
   /**
@@ -1840,6 +1880,8 @@ namespace config {
 
     string_restricted_f(vars, "address_family", sunshine.address_family, {"ipv4"sv, "both"sv});
     string_f(vars, "bind_address", sunshine.bind_address);
+    bool_f(vars, "tailcat_remote_play", sunshine.tailcat_remote_play);
+    string_f(vars, "tailcat_derp_map", sunshine.tailcat_derp_map);
 
     bool upnp = false;
     bool_f(vars, "upnp"s, upnp);

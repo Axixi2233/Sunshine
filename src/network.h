@@ -88,6 +88,13 @@ namespace net {
   net_e from_address(const std::string_view &view);
 
   /**
+   * @brief Recognize the source endpoint reserved for the opt-in Tailcat bridge.
+   * @param address GameStream peer address.
+   * @return True when the bridge is enabled and the address matches its loopback source.
+   */
+  bool is_tailcat_peer(boost::asio::ip::address address);
+
+  /**
    * @brief Create an ENet host with the requested address family.
    *
    * @param af Address family used for socket creation or binding.

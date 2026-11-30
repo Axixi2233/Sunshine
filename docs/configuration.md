@@ -1545,6 +1545,19 @@ The previous display configuration is restored through the existing session clea
     </tr>
 </table>
 
+### tailcat_remote_play
+
+Enable remote play through the bundled Tailcat runtime on Windows. Change this setting at the top of the Web UI
+**Remote Play** page and select **Save and restart**. A client must pair with the host before redeeming an invitation.
+
+The default is `enabled` on Windows and `disabled` on other platforms. To turn it off, set `tailcat_remote_play = disabled`.
+
+### tailcat_derp_map
+
+Specify the URL of a custom DERP map JSON file in **Remote Play → Advanced network settings**. Leave it blank to use
+the default map. Select **Save and restart**, then rebind clients using a fresh invitation after changing relay maps.
+See the [DERP deployment guide](remote_play_derp.md) for a single-node example.
+
 ### address_family
 
 <table>

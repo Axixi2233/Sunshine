@@ -8,11 +8,45 @@
 
 // local includes
 #include "src/config.h"
+#include "src/remote_play_settings.h"
 
 namespace {
   TEST(ConfigDefaults, VirtualDisplayIsOptIn) {
     EXPECT_FALSE(config::video.virtual_display_enabled);
     EXPECT_EQ(config::video.virtual_display_mode, 1);
+  }
+
+  /** @brief Verify the default remote-play setting on each platform. */
+  TEST(ConfigDefaults, TailcatRemotePlayDefaultsToEnabledOnWindows) {
+#ifdef _WIN32
+    EXPECT_TRUE(config::sunshine.tailcat_remote_play);
+#else
+    EXPECT_FALSE(config::sunshine.tailcat_remote_play);
+#endif
+  }
+
+  /** @brief Verify persisted legacy values override the platform defaults. */
+  TEST(ConfigDefaults, ReadsRemotePlaySettingsForNextStart) {
+    const auto defaults = config::read_remote_play_settings("");
+    EXPECT_EQ(defaults.enabled, config::sunshine_t {}.tailcat_remote_play);
+    EXPECT_TRUE(defaults.derp_map.empty());
+    const auto saved = config::read_remote_play_settings("tailcat_remote_play = Off\ntailcat_derp_map = https://example.test/derpmap.json\n");
+    EXPECT_FALSE(saved.enabled);
+    EXPECT_EQ(saved.derp_map, "https://example.test/derpmap.json");
+  }
+
+  /** @brief Verify selective settings writes preserve comments and multiline options. */
+  TEST(ConfigDefaults, UpdatesOnlyRemotePlaySettings) {
+    const std::string unrelated = "# Original comment\r\nupnp = enabled\r\nglobal_prep_cmd = [\r\n  {\"do\": \"keep this command\"}\r\n]\r\n";
+    const auto content = unrelated + "tailcat_remote_play = yes\r\ntailcat_derp_map = https://example.test/old.json\r\n"
+                                     "\r\n   tailcat_remote_play = true\r\n";
+    const auto disabled = config::update_remote_play_settings(content, {false, {}});
+    EXPECT_EQ(disabled, unrelated + "\r\ntailcat_remote_play = disabled\n");
+    EXPECT_EQ(config::update_remote_play_settings(disabled, {false, {}}), disabled);
+    EXPECT_FALSE(config::read_remote_play_settings(disabled).enabled);
+    EXPECT_TRUE(config::read_remote_play_settings(disabled).derp_map.empty());
+    const auto enabled = config::update_remote_play_settings("# Existing comment", {true, "http://relay.test/map.json"});
+    EXPECT_EQ(enabled, "# Existing comment\ntailcat_remote_play = enabled\ntailcat_derp_map = http://relay.test/map.json\n");
   }
 
   TEST(ConfigDefaults, InputFeaturesMatchDocumentedDefaults) {

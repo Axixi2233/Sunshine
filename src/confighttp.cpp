@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <mutex>
 #include <string_view>
 
 // lib includes
@@ -43,6 +44,8 @@
 #include "platform/common.h"
 #include "platform/mic_uplink.h"
 #include "process.h"
+#include "remote_play.h"
+#include "remote_play_settings.h"
 #include "rtsp.h"
 #include "usbip.h"
 #include "utility.h"
@@ -97,6 +100,40 @@ namespace confighttp {
   std::mutex csrf_tokens_mutex;  ///< Mutex protecting CSRF token storage. NOSONAR(cpp:S5421) - intentionally mutable global
 
   web_sessions::store browser_sessions;  ///< Process-local authenticated browser sessions.
+  static std::mutex web_credentials_mutex;  ///< Protects active credentials and serialized credential changes.
+  static std::mutex web_config_mutex;  ///< Serializes configuration reads and writes from both Web UI pages.
+
+  /**
+   * @brief Check whether a Web UI account has been set up.
+   * @return True when there is an active username.
+   */
+  bool has_web_username() {
+    const std::lock_guard lock(web_credentials_mutex);
+    return !config::sunshine.username.empty();
+  }
+
+  /**
+   * @brief Save and activate credentials while the caller holds the credentials mutex.
+   * @param username New account name.
+   * @param password New password.
+   * @return True if the credentials have been updated.
+   */
+  bool replace_web_credentials(const std::string &username, const std::string &password) {
+    if (http::save_user_creds(config::sunshine.credentials_file, username, password) != 0 ||
+        http::reload_user_creds(config::sunshine.credentials_file) != 0) {
+      return false;
+    }
+    browser_sessions.clear();
+    return true;
+  }
+
+  bool reset_web_credentials(const std::string &username, const std::string &password) {
+    if (username.empty() || username.find(':') != std::string::npos || password.empty()) {
+      return false;
+    }
+    const std::lock_guard lock(web_credentials_mutex);
+    return replace_web_credentials(username, password);
+  }
 
   /**
    * @brief Extract a single session cookie from a request.
@@ -113,7 +150,7 @@ namespace confighttp {
   }
 
   /**
-   * @brief Validate a browser session against the currently configured credentials.
+   * @brief Validate a browser session while the caller holds the credentials mutex.
    * @param request HTTPS request.
    * @return Whether the request has an active browser session.
    */
@@ -224,7 +261,8 @@ namespace confighttp {
       return false;
     }
 
-    // If credentials are shown, redirect the user to a /welcome page
+    const std::lock_guard lock(web_credentials_mutex);
+    // Redirect to the setup page while no credentials are configured.
     if (config::sunshine.username.empty()) {
       send_redirect(response, request, "/welcome");
       return false;
@@ -354,6 +392,7 @@ namespace confighttp {
    * @return A unique identifier based on username or IP address.
    */
   std::string get_client_id(const req_https_t &request) {
+    const std::lock_guard lock(web_credentials_mutex);
     if (authenticated_session(request)) {
       return "session:" + session_token(request);
     }
@@ -547,6 +586,7 @@ namespace confighttp {
       const auto input = nlohmann::json::parse(request->content.string());
       const auto username = input.value("username", std::string {});
       const auto password = input.value("password", std::string {});
+      const std::lock_guard lock(web_credentials_mutex);
       const auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
       if (config::sunshine.username.empty() || password.empty() || !boost::iequals(username, config::sunshine.username) || hash != config::sunshine.password) {
         send_unauthorized(response, request);
@@ -584,12 +624,12 @@ namespace confighttp {
    */
   void getPage(const resp_https_t &response, const req_https_t &request, const char *html_file, const bool require_auth, const bool redirect_if_username) {
     // Special handling for welcome page: redirect if the username is already set
-    if (redirect_if_username && !config::sunshine.username.empty()) {
+    if (redirect_if_username && has_web_username()) {
       send_redirect(response, request, "/");
       return;
     }
 
-    if (std::string_view(html_file) == "login.html" && config::sunshine.username.empty()) {
+    if (std::string_view(html_file) == "login.html" && !has_web_username()) {
       send_redirect(response, request, "/welcome");
       return;
     }
@@ -984,6 +1024,39 @@ namespace confighttp {
   }
 
   /**
+   * @brief Manage Tailcat invites and device authorizations from the authenticated Web UI.
+   * @param response HTTPS response.
+   * @param request HTTPS management request with a CSRF token.
+   */
+  void manageRemotePlay(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json") ||
+        !authenticate(response, request) ||
+        !validate_csrf_token(response, request, get_client_id(request))) {
+      return;
+    }
+    if (!config::sunshine.tailcat_remote_play) {
+      send_response(response, {{"status", false}, {"error", "disabled"}});
+      return;
+    }
+    const auto raw = request->content.string();
+    const auto body = raw.size() <= 4096 ? nlohmann::json::parse(raw, nullptr, false) : nlohmann::json {};
+    if (!body.is_object() || !body.contains("action") || !body["action"].is_string() ||
+        (body.contains("peer") && !body["peer"].is_string())) {
+      bad_request(response, request);
+      return;
+    }
+    const auto action = body["action"].get<std::string>();
+    if (action != "invite" && action != "list" && action != "revoke") {
+      bad_request(response, request);
+      return;
+    }
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Content-Type", "application/json");
+    headers.emplace("Cache-Control", "no-store");
+    response->write(remote_play::manage(action, body.value("peer", std::string {})).dump(), headers);
+  }
+
+  /**
    * @brief Enable or disable a client.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1134,6 +1207,7 @@ namespace confighttp {
     output_tree["platform"] = SUNSHINE_PLATFORM;
     output_tree["version"] = PROJECT_VERSION;
 
+    std::lock_guard lock {web_config_mutex};
     auto vars = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
 
     for (auto &[name, value] : vars) {
@@ -1141,6 +1215,95 @@ namespace confighttp {
     }
 
     send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Replace the active configuration file after its complete contents have been written.
+   * @param contents Configuration file contents.
+   * @return True if the replacement succeeded.
+   */
+  static bool replace_web_config(std::string_view contents) {
+    const fs::path path {config::sunshine.config_file};
+    auto temporary = path;
+    temporary += ".webui.tmp";
+    std::error_code error;
+    auto cleanup = util::fail_guard([&] {
+      std::error_code ignored;
+      fs::remove(temporary, ignored);
+    });
+    std::ofstream output {temporary};
+    output.write(contents.data(), contents.size());
+    output.close();
+    if (!output) {
+      return false;
+    }
+    fs::rename(temporary, path, error);
+    return !error;
+  }
+
+  /**
+   * @brief Return the saved and active values for the dedicated Remote Play settings page.
+   * @param response HTTPS response.
+   * @param request Authenticated HTTPS request.
+   */
+  void getRemotePlaySettings(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+    std::lock_guard lock {web_config_mutex};
+    const auto saved = config::read_remote_play_settings(file_handler::read_file(config::sunshine.config_file.c_str()));
+    send_response(response, {
+      {"status", true},
+      {"supported", SUNSHINE_PLATFORM == "windows"sv},
+      {"enabled", saved.enabled},
+      {"derp_map", saved.derp_map},
+      {"active_enabled", config::sunshine.tailcat_remote_play},
+      {"active_derp_map", config::sunshine.tailcat_derp_map}
+    });
+  }
+
+  /**
+   * @brief Check that a relay map URL can be written as a single configuration value.
+   * @param url Relay map URL, or an empty string for the default map.
+   * @return True for an empty value or an HTTP(S) URL with an authority.
+   */
+  static bool valid_derp_map_url(std::string_view url) {
+    if (url.empty()) {
+      return true;
+    }
+    if (std::ranges::any_of(url, [](unsigned char c) { return c <= ' ' || c == 0x7f || c == '#' || c == '\\'; })) {
+      return false;
+    }
+    if (!boost::istarts_with(url, "https://") && !boost::istarts_with(url, "http://")) {
+      return false;
+    }
+    const auto host_path = url.substr(url.find("://") + 3);
+    const auto authority = host_path.substr(0, host_path.find_first_of("/?"));
+    return !authority.empty() && authority.front() != ':' && authority.find('@') == std::string_view::npos;
+  }
+
+  /**
+   * @brief Save only the Remote Play settings for the next host start.
+   * @param response HTTPS response.
+   * @param request Authenticated, CSRF-checked request with an enabled flag and DERP map URL.
+   */
+  void saveRemotePlaySettings(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json") ||
+        !authenticate(response, request) ||
+        !validate_csrf_token(response, request, get_client_id(request))) {
+      return;
+    }
+    const auto raw = request->content.string();
+    const auto body = raw.size() <= 4096 ? nlohmann::json::parse(raw, nullptr, false) : nlohmann::json {};
+    if (!body.is_object() || body.size() != 2 || !body.contains("enabled") || !body["enabled"].is_boolean() ||
+        !body.contains("derp_map") || !body["derp_map"].is_string() || !valid_derp_map_url(body["derp_map"].get_ref<const std::string &>())) {
+      bad_request(response, request, "Invalid Remote Play settings");
+      return;
+    }
+    std::lock_guard lock {web_config_mutex};
+    const auto contents = file_handler::read_file(config::sunshine.config_file.c_str());
+    const config::remote_play_settings_t saved {body["enabled"].get<bool>(), body["derp_map"].get<std::string>()};
+    send_response(response, {{"status", replace_web_config(config::update_remote_play_settings(contents, saved))}});
   }
 
   /**
@@ -1198,6 +1361,13 @@ namespace confighttp {
       std::stringstream config_stream;
       nlohmann::json output_tree;
       nlohmann::json input_tree = nlohmann::json::parse(ss);
+      std::lock_guard lock {web_config_mutex};
+      const auto existing = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
+      for (const auto *key : {"tailcat_remote_play", "tailcat_derp_map"}) {
+        if (!input_tree.contains(key) && existing.contains(key)) {
+          input_tree[key] = existing.at(key);
+        }
+      }
       for (const auto &[k, v] : input_tree.items()) {
         if (v.is_null() || (v.is_string() && v.get<std::string>().empty())) {
           continue;
@@ -1207,8 +1377,7 @@ namespace confighttp {
         // we should migrate the config file to straight JSON and get rid of all this nonsense
         config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
       }
-      file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str());
-      output_tree["status"] = true;
+      output_tree["status"] = replace_web_config(config_stream.str());
       send_response(response, output_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "SaveConfig: "sv << e.what();
@@ -1387,7 +1556,7 @@ namespace confighttp {
     if (!check_content_type(response, request, "application/json")) {
       return;
     }
-    if (!config::sunshine.username.empty() && !authenticate(response, request)) {
+    if (has_web_username() && !authenticate(response, request)) {
       return;
     }
 
@@ -1414,6 +1583,7 @@ namespace confighttp {
       if (newUsername.empty()) {
         newUsername = username;
       }
+      const std::lock_guard lock(web_credentials_mutex);
       if (newUsername.empty()) {
         errors.emplace_back("Invalid Username");
       } else {
@@ -1421,11 +1591,10 @@ namespace confighttp {
         if (config::sunshine.username.empty() || (boost::iequals(username, config::sunshine.username) && hash == config::sunshine.password)) {
           if (newPassword.empty() || newPassword != confirmPassword) {
             errors.emplace_back("Password Mismatch");
-          } else {
-            http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword);
-            http::reload_user_creds(config::sunshine.credentials_file);
-            browser_sessions.clear();
+          } else if (replace_web_credentials(newUsername, newPassword)) {
             output_tree["status"] = true;
+          } else {
+            errors.emplace_back("Could not save the new credentials");
           }
         } else {
           errors.emplace_back("Invalid Current Credentials");
@@ -1997,6 +2166,7 @@ namespace confighttp {
     server.resource["^/login/?$"]["GET"] = page_handler("login.html", false);
     server.resource["^/password/?$"]["GET"] = page_handler("password.html");
     server.resource["^/pin/?$"]["GET"] = page_handler("pin.html");
+    server.resource["^/remote-play$"]["GET"] = page_handler("remote-play.html");
     server.resource["^/troubleshooting/?$"]["GET"] = page_handler("troubleshooting.html");
     server.resource["^/welcome/?$"]["GET"] = page_handler("welcome.html", false, true);
 
@@ -2012,6 +2182,9 @@ namespace confighttp {
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/unpair-all$"]["POST"] = unpairAll;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
+    server.resource["^/api/remote-play$"]["POST"] = manageRemotePlay;
+    server.resource["^/api/remote-play/settings$"]["GET"] = getRemotePlaySettings;
+    server.resource["^/api/remote-play/settings$"]["POST"] = saveRemotePlaySettings;
     server.resource["^/api/config$"]["GET"] = getConfig;
     server.resource["^/api/config$"]["POST"] = saveConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;

@@ -3,7 +3,7 @@
     <nav class="navbar navbar-expand-lg navbar-sunshine">
       <div class="container-fluid">
         <a class="navbar-brand d-flex align-items-center gap-2" href="./" title="StarCore星核">
-          <img src="/images/logo-sunshine-45.png" width="45" height="45" alt="StarCore星核">
+          <img src="/images/logo-sunshine-45.png" width="34" height="34" alt="StarCore星核">
           <span>StarCore星核</span>
         </a>
         <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarSupportedContent"
@@ -22,6 +22,12 @@
               <a class="nav-link" href="./pin">
                 <Lock :size="18" class="icon"></Lock>
                 {{ $t('navbar.pin') }}
+              </a>
+            </li>
+            <li class="nav-item">
+              <a class="nav-link" href="./remote-play">
+                <RadioTower :size="18" class="icon"></RadioTower>
+                {{ $t('remote_play.title') }}
               </a>
             </li>
             <li class="nav-item">
@@ -83,7 +89,7 @@
 </template>
 
 <script>
-import { CircleUserRound, Globe, Home, Info, Layers, Lock, LogOut, Settings, Shield } from '@lucide/vue'
+import { CircleUserRound, Globe, Home, Info, Layers, Lock, LogOut, RadioTower, Settings, Shield } from '@lucide/vue'
 import ThemeToggle from './ThemeToggle.vue'
 import Notification from './Notification.vue'
 import { notifyKey } from './Notification.vue'
@@ -96,6 +102,7 @@ export default {
     Home,
     Globe,
     Lock,
+    RadioTower,
     Layers,
     Settings,
     Shield,

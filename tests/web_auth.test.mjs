@@ -5,6 +5,7 @@ import { loginDestination, handleAuthentication } from '../src_assets/common/ass
 
 test('login redirects only to known management pages', () => {
   assert.equal(loginDestination('?next=/config'), '/config');
+  assert.equal(loginDestination('?next=/remote-play'), '/remote-play');
   for (const next of ['https://evil.test', '//evil.test', '/\\evil.test', '/login', '/api/restart', '/config%0d%0a']) {
     assert.equal(loginDestination('?next=' + encodeURIComponent(next)), '/');
   }

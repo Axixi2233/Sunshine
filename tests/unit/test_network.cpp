@@ -6,6 +6,27 @@
 
 #include <src/network.h>
 
+/** @brief Verify that only the opted-in bridge source uses the WAN policy. */
+TEST(NetworkTailcat, UsesWanPolicyOnlyForEnabledBridge) {
+  const auto previous = config::sunshine.tailcat_remote_play;
+  auto restore = util::fail_guard([&] { config::sunshine.tailcat_remote_play = previous; });
+  const auto bridge = boost::asio::ip::make_address("127.0.0.2");
+  const auto mapped_bridge = boost::asio::ip::make_address("::ffff:127.0.0.2");
+  const auto loopback = boost::asio::ip::make_address("127.0.0.1");
+  const auto public_addr = boost::asio::ip::make_address("203.0.113.8");
+  config::sunshine.tailcat_remote_play = false;
+  EXPECT_FALSE(net::is_tailcat_peer(bridge));
+  EXPECT_EQ(net::encryption_mode_for_address(bridge), config::stream.lan_encryption_mode);
+  config::sunshine.tailcat_remote_play = true;
+  EXPECT_TRUE(net::is_tailcat_peer(bridge));
+  EXPECT_TRUE(net::is_tailcat_peer(mapped_bridge));
+  EXPECT_FALSE(net::is_tailcat_peer(loopback));
+  EXPECT_FALSE(net::is_tailcat_peer(public_addr));
+  EXPECT_EQ(net::encryption_mode_for_address(bridge), config::stream.wan_encryption_mode);
+  EXPECT_EQ(net::encryption_mode_for_address(loopback), config::stream.lan_encryption_mode);
+  EXPECT_EQ(net::encryption_mode_for_address(public_addr), config::stream.wan_encryption_mode);
+}
+
 struct MdnsInstanceNameTest: BaseTest, testing::WithParamInterface<std::tuple<std::string, std::string>> {};
 
 TEST_P(MdnsInstanceNameTest, Run) {

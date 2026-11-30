@@ -27,6 +27,10 @@ const effectivePort = computed(() => +config.value?.port ?? defaultMoonlightPort
               default="false"
     ></Checkbox>
 
+    <div v-if="platform === 'windows'" id="tailcat_derp_map" class="mb-3">
+      <a id="tailcat_remote_play" href="./remote-play">{{ $t('remote_play.settings_link') }}</a>
+    </div>
+
     <!-- Address family -->
     <div class="mb-3">
       <label for="address_family" class="form-label">{{ $t('config.address_family') }}</label>

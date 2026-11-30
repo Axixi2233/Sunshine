@@ -751,6 +751,46 @@ TEST_F(ConfigHttpTest, BrowserSessionInvalidatedByCredentialChange) {
   EXPECT_EQ(client->request("GET", "/auth-test", "", headers)->status_code, "401 Unauthorized");
 }
 
+TEST_F(ConfigHttpTest, LocalAccountResetPreservesPairingAndInvalidatesOldSessions) {
+  const auto state_file = test_web_dir / "reset-state.json";
+  const auto original_path = config::sunshine.credentials_file;
+  const auto restore_path = util::fail_guard([&] {
+    config::sunshine.credentials_file = original_path;
+  });
+  config::sunshine.credentials_file = state_file.string();
+  const auto pairing = nlohmann::json::parse(R"({"uniqueid":"test-host","named_devices":[{"name":"Tablet","uuid":"test-client","cert":"test-certificate"}]})");
+  std::ofstream(state_file) << nlohmann::json {{"root", pairing}};
+
+  SimpleWeb::CaseInsensitiveMultimap headers {{"Content-Type", "application/json"}};
+  const auto old_login = R"({"username":"testuser","password":"testpass"})";
+  const auto session = client->request("POST", "/api/login", old_login, headers);
+  ASSERT_EQ(session->status_code, "200 OK");
+  const auto cookie = session->header.find("Set-Cookie");
+  ASSERT_NE(cookie, session->header.end());
+  SimpleWeb::CaseInsensitiveMultimap browser {{"Cookie", cookie->second.substr(0, cookie->second.find(';'))}};
+
+  EXPECT_FALSE(confighttp::reset_web_credentials("", "new-password"));
+  EXPECT_FALSE(confighttp::reset_web_credentials("new-user", ""));
+  EXPECT_EQ(client->request("GET", "/auth-test", "", browser)->status_code, "200 OK");
+  ASSERT_TRUE(confighttp::reset_web_credentials("new-user", "new-password"));
+  EXPECT_EQ(client->request("GET", "/auth-test", "", browser)->status_code, "401 Unauthorized");
+  EXPECT_EQ(client->request("POST", "/api/login", old_login, headers)->status_code, "401 Unauthorized");
+  EXPECT_EQ(client->request("POST", "/api/login", R"({"username":"new-user","password":"new-password"})", headers)->status_code, "200 OK");
+  std::ifstream state(state_file);
+  EXPECT_EQ(nlohmann::json::parse(state).at("root"), pairing);
+}
+
+TEST_F(ConfigHttpTest, LocalAccountResetKeepsCurrentCredentialsOnWriteFailure) {
+  const auto original_path = config::sunshine.credentials_file;
+  const auto restore_path = util::fail_guard([&] {
+    config::sunshine.credentials_file = original_path;
+  });
+  config::sunshine.credentials_file = (test_web_dir / "missing-directory" / "state.json").string();
+  EXPECT_FALSE(confighttp::reset_web_credentials("new-user", "new-password"));
+  const SimpleWeb::CaseInsensitiveMultimap headers {{"Content-Type", "application/json"}};
+  EXPECT_EQ(client->request("POST", "/api/login", R"({"username":"testuser","password":"testpass"})", headers)->status_code, "200 OK");
+}
+
 // Test: confighttp::getPage() works without authentication when require_auth=false
 TEST_F(ConfigHttpTest, GetPageWithoutAuthRequired) {
   const auto response = client->request("GET", "/page-noauth-test");

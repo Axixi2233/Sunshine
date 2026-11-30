@@ -195,7 +195,15 @@ namespace net {
     return ec ? config::sunshine.bind_address : addr_to_url_escaped_string(bind_address);
   }
 
+  bool is_tailcat_peer(ip::address address) {
+    const auto normalized = normalize_address(address);
+    return config::sunshine.tailcat_remote_play && normalized.is_v4() && normalized.to_v4().to_uint() == 0x7f000002;
+  }
+
   int encryption_mode_for_address(boost::asio::ip::address address) {
+    if (is_tailcat_peer(address)) {
+      return config::stream.wan_encryption_mode;
+    }
     auto nettype = net::from_address(address.to_string());
     if (nettype == net::net_e::PC || nettype == net::net_e::LAN) {
       return config::stream.lan_encryption_mode;

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="auto">
+
+<head>
+  <%- header %>
+</head>
+
+<body id="app" v-cloak>
+  <Navbar></Navbar>
+  <main id="content" class="container">
+    <remote-play></remote-play>
+  </main>
+</body>
+
+<script type="module">
+  import { createApp } from 'vue'
+  import { initApp } from './init'
+  import Navbar from './Navbar.vue'
+  import RemotePlay from './RemotePlay.vue'
+
+  initApp(createApp({ components: { Navbar, RemotePlay } }));
+</script>
+
+</html>

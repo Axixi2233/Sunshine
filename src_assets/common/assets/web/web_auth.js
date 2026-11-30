@@ -5,7 +5,7 @@
  */
 export function loginDestination(search) {
   const next = new URLSearchParams(search).get('next');
-  return ['/', '/apps', '/clients', '/config', '/featured', '/password', '/pin', '/troubleshooting'].includes(next) ? next : '/';
+  return ['/', '/apps', '/clients', '/config', '/featured', '/password', '/pin', '/remote-play', '/troubleshooting'].includes(next) ? next : '/';
 }
 
 /**

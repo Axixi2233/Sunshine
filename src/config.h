@@ -381,6 +381,13 @@ namespace config {
     // List of allowed origins for CSRF protection (e.g., "https://example.com,https://app.example.com")
     // Comma-separated list of additional origins. Default includes localhost variants and web UI port.
     std::vector<std::string> csrf_allowed_origins;  ///< Additional origins allowed by CSRF validation.
+    /** @brief Enable Tailcat remote play and its WAN policy by default on Windows. */
+#ifdef _WIN32
+    bool tailcat_remote_play = true;
+#else
+    bool tailcat_remote_play = false;
+#endif
+    std::string tailcat_derp_map;  ///< Optional URL of the remote play DERP map.
   };
 
   extern video_t video;

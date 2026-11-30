@@ -40,6 +40,14 @@ namespace confighttp {
   bool authenticate(const resp_https_t &response, const req_https_t &request, bool redirect_to_login = false);
 
   /**
+   * @brief Replace the Web UI credentials after confirmation on the host and revoke browser sessions.
+   * @param username New Web UI account name.
+   * @param password New Web UI password.
+   * @return True when the replacement credentials have been saved and activated.
+   */
+  bool reset_web_credentials(const std::string &username, const std::string &password);
+
+  /**
    * @brief Exchange JSON credentials for a secure browser session cookie.
    * @param response HTTPS response.
    * @param request HTTPS login request.

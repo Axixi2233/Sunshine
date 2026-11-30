@@ -74,6 +74,7 @@ export default defineConfig({
                 login: resolve(assetsSrcPath, 'login.html'),
                 password: resolve(assetsSrcPath, 'password.html'),
                 pin: resolve(assetsSrcPath, 'pin.html'),
+                remotePlay: resolve(assetsSrcPath, 'remote-play.html'),
                 troubleshooting: resolve(assetsSrcPath, 'troubleshooting.html'),
                 welcome: resolve(assetsSrcPath, 'welcome.html'),
             },
