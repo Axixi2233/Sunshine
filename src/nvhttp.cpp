@@ -1122,6 +1122,36 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Configure a first stream's display and verify an exclusive layout before and after encoder probing.
+   * @param session Stream resolution, refresh rate and HDR preferences.
+   * @param launching True on a new launch, when legacy extended HDR setup also runs.
+   * @return Error message for the client, or an empty string on success.
+   */
+  std::string_view prepare_stream_display(const std::shared_ptr<rtsp_stream::launch_session_t> &session, bool launching) {
+    const bool exclusive {proc::proc.virtual_display_active() && config::video.dd.configuration_option == config::video_t::dd_t::config_option_e::ensure_only_display};
+    if (exclusive) {
+      if (!display_device::configure_exclusive_display(config::video, *session)) {
+        return "Windows could not activate only the virtual display."sv;
+      }
+    } else {
+      display_device::configure_display(config::video, *session);
+      if (launching && proc::proc.virtual_display_active()) {
+        proc::proc.sync_virtual_display_hdr(session);
+      }
+    }
+
+    // Probe again because the topology can change the active capture GPU.
+    if (video::probe_encoders()) {
+      return "Failed to initialize video capture/encoding. Is a display connected and turned on?"sv;
+    }
+    if (exclusive && !display_device::is_only_active_display(config::video.output_name)) {
+      BOOST_LOG(error) << "Exclusive virtual display layout changed during encoder probing."sv;
+      return "Windows could not keep only the virtual display active."sv;
+    }
+    return {};
+  }
+
+  /**
    * @brief Launch the requested application for a GameStream session.
    *
    * @param host_audio Host audio.
@@ -1145,8 +1175,11 @@ namespace nvhttp {
       response->close_connection_after_response = true;
 
       if (revert_display_configuration) {
-        display_device::revert_configuration();
-        proc::proc.release_virtual_display();
+        if (proc::proc.virtual_display_active()) {
+          proc::proc.release_virtual_display();
+        } else {
+          display_device::revert_configuration();
+        }
       }
     });
 
@@ -1183,26 +1216,16 @@ namespace nvhttp {
       // The display should be restored in case something fails as there are no other sessions.
       revert_display_configuration = true;
 
-      if (appid > 0) {
-        proc::proc.prepare_virtual_display(static_cast<int>(appid), launch_session);
-      }
-
-      // We want to prepare display only if there are no active sessions at
-      // the moment. This should be done before probing encoders as it could
-      // change the active displays.
-      display_device::configure_display(config::video, *launch_session);
-      if (proc::proc.virtual_display_active()) {
-        std::ignore = display_device::reset_persistence();
-        proc::proc.sync_virtual_display_hdr(launch_session);
-      }
-
-      // Probe encoders again before streaming to ensure our chosen
-      // encoder matches the active GPU (which could have changed
-      // due to hotplugging, driver crash, primary monitor change,
-      // or any number of other factors).
-      if (video::probe_encoders()) {
+      if (appid > 0 && !proc::proc.prepare_virtual_display(static_cast<int>(appid), launch_session)) {
         tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
+        tree.put("root.<xmlattr>.status_message", "Failed to create the required virtual display. Check the virtual display driver and host log.");
+        tree.put("root.gamesession", 0);
+        return;
+      }
+
+      if (const auto error = prepare_stream_display(launch_session, true); !error.empty()) {
+        tree.put("root.<xmlattr>.status_code", 503);
+        tree.put("root.<xmlattr>.status_message", std::string {error});
         tree.put("root.gamesession", 0);
 
         return;
@@ -1310,37 +1333,35 @@ namespace nvhttp {
     }
     const auto launch_session = make_launch_session(host_audio, args, request->remote_endpoint().address().to_string());
 
-    if (no_active_sessions) {
-      // We want to prepare display only if there are no active sessions at
-      // the moment. This should be done before probing encoders as it could
-      // change the active displays.
-      display_device::configure_display(config::video, *launch_session);
-      if (proc::proc.virtual_display_active()) {
-        std::ignore = display_device::reset_persistence();
-      }
-
-      // Probe encoders again before streaming to ensure our chosen
-      // encoder matches the active GPU (which could have changed
-      // due to hotplugging, driver crash, primary monitor change,
-      // or any number of other factors).
-      if (video::probe_encoders()) {
-        tree.put("root.resume", 0);
-        tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
-
-        return;
-      }
-    }
-
-    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
+    const auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
     if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
 
       tree.put("root.<xmlattr>.status_code", 403);
       tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
-      tree.put("root.gamesession", 0);
+      tree.put("root.resume", 0);
 
       return;
+    }
+
+    if (no_active_sessions) {
+      if (!proc::proc.prepare_virtual_display(current_appid, launch_session)) {
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 503);
+        tree.put("root.<xmlattr>.status_message", "Failed to create the required virtual display. Check the virtual display driver and host log.");
+        return;
+      }
+
+      if (const auto error = prepare_stream_display(launch_session, false); !error.empty()) {
+        if (proc::proc.virtual_display_active()) {
+          proc::proc.release_virtual_display();
+        }
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 503);
+        tree.put("root.<xmlattr>.status_message", std::string {error});
+
+        return;
+      }
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
@@ -1747,9 +1768,12 @@ namespace nvhttp {
       proc::proc.terminate();
     }
 
-    // The config needs to be reverted regardless of whether "proc::proc.terminate()" was called or not.
-    display_device::revert_configuration();
-    proc::proc.release_virtual_display();
+    // A failed launch may still have changed the display without starting an app.
+    if (proc::proc.virtual_display_active()) {
+      proc::proc.release_virtual_display();
+    } else {
+      display_device::revert_configuration();
+    }
   }
 
   /**

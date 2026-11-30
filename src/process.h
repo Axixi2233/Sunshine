@@ -150,8 +150,11 @@ namespace proc {
     std::string get_last_run_app_name();
     /**
      * @brief Prepare a virtual display for a launch session when requested.
+     * @param app_id Application whose virtual display settings are used.
+     * @param launch_session Client preference and requested display mode.
+     * @return False when an exclusive virtual display is required but could not be created.
      */
-    void prepare_virtual_display(int app_id, const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session);
+    [[nodiscard]] bool prepare_virtual_display(int app_id, const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session);
     /**
      * @brief Apply the launch session HDR mode to the active virtual display.
      */

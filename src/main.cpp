@@ -340,7 +340,7 @@ int main(int argc, char *argv[]) {
 
   // Create signal handler after logging has been initialized
   auto shutdown_event = mail::man->event<bool>(mail::shutdown);
-  on_signal(SIGINT, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
+  on_signal(SIGINT, [&force_shutdown, shutdown_event]() {
     BOOST_LOG(info) << "Interrupt handler called"sv;
 
     auto task = []() {
@@ -356,11 +356,9 @@ int main(int argc, char *argv[]) {
     if (tray_is_enabled && config::sunshine.system_tray) {
       system_tray::end_tray();
     }
-
-    display_device_deinit_guard = nullptr;
   });
 
-  on_signal(SIGTERM, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
+  on_signal(SIGTERM, [&force_shutdown, shutdown_event]() {
     BOOST_LOG(info) << "Terminate handler called"sv;
 
     auto task = []() {
@@ -376,8 +374,6 @@ int main(int argc, char *argv[]) {
     if (tray_is_enabled && config::sunshine.system_tray) {
       system_tray::end_tray();
     }
-
-    display_device_deinit_guard = nullptr;
   });
 
 #ifdef _WIN32
@@ -468,6 +464,11 @@ int main(int argc, char *argv[]) {
   httpThread.join();
   configThread.join();
   rtspThread.join();
+
+  // Restore the display after capture has stopped. The app cleanup may still need the display manager to remove its virtual display.
+  BOOST_LOG(info) << "Streaming workers have stopped. Restoring the display layout before exit."sv;
+  proc_deinit_guard.reset();
+  display_device_deinit_guard.reset();
 
   task_pool.stop();
   task_pool.join();

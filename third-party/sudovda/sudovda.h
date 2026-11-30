@@ -55,6 +55,7 @@ static const HANDLE OpenDevice(const GUID *interface_guid) {
   return handle;
 }
 
+/** @brief Add a virtual monitor and preserve the Win32 error for the caller on failure. */
 static const bool AddVirtualDisplay(HANDLE device, UINT width, UINT height, UINT refresh_rate, const GUID &monitor_guid, const CHAR *device_name, const CHAR *serial_number, VIRTUAL_DISPLAY_ADD_OUT &output) {
   VIRTUAL_DISPLAY_ADD_PARAMS params {width, height, refresh_rate, monitor_guid, {}, {}};
   strncpy(params.DeviceName, device_name, 13);
@@ -63,7 +64,9 @@ static const bool AddVirtualDisplay(HANDLE device, UINT width, UINT height, UINT
   DWORD bytes_returned;
   BOOL success = DeviceIoControl(device, IOCTL_ADD_VIRTUAL_DISPLAY, &params, sizeof(params), &output, sizeof(output), &bytes_returned, nullptr);
   if (!success) {
-    std::cerr << "[SUDOVDA] AddVirtualDisplay failed: " << GetLastError() << std::endl;
+    const auto error = GetLastError();
+    std::cerr << "[SUDOVDA] AddVirtualDisplay failed: " << error << std::endl;
+    SetLastError(error);
   }
 
   return success;
@@ -134,6 +137,7 @@ static const bool PingDriver(HANDLE device) {
   return success;
 }
 
+/** @brief Resolve the active source name for the exact adapter and target returned by SudoVDA. */
 static const bool GetAddedDisplayName(const VIRTUAL_DISPLAY_ADD_OUT &added_display, wchar_t *device_name) {
   UINT path_count;
   UINT mode_count;
@@ -146,9 +150,12 @@ static const bool GetAddedDisplayName(const VIRTUAL_DISPLAY_ADD_OUT &added_displ
   if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(), &mode_count, modes.data(), nullptr)) {
     return false;
   }
+  paths.resize(path_count);
 
   auto path = std::find_if(paths.begin(), paths.end(), [&added_display](const auto &current_path) {
-    return current_path.targetInfo.id == added_display.TargetId;
+    const auto &adapter = current_path.targetInfo.adapterId;
+    return current_path.targetInfo.id == added_display.TargetId &&
+           adapter.HighPart == added_display.AdapterLuid.HighPart && adapter.LowPart == added_display.AdapterLuid.LowPart;
   });
   if (path == paths.end()) {
     return false;
@@ -157,7 +164,7 @@ static const bool GetAddedDisplayName(const VIRTUAL_DISPLAY_ADD_OUT &added_displ
   DISPLAYCONFIG_SOURCE_DEVICE_NAME source_name {};
   source_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
   source_name.header.size = sizeof(DISPLAYCONFIG_SOURCE_DEVICE_NAME);
-  source_name.header.adapterId = added_display.AdapterLuid;
+  source_name.header.adapterId = path->sourceInfo.adapterId;
   source_name.header.id = path->sourceInfo.id;
   if (DisplayConfigGetDeviceInfo(reinterpret_cast<DISPLAYCONFIG_DEVICE_INFO_HEADER *>(&source_name))) {
     return false;

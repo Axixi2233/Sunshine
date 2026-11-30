@@ -23,6 +23,16 @@ namespace VDISPLAY {
   DRIVER_STATUS openVDisplayDevice();
   bool startPingThread(std::function<void()> fail_cb);
   bool setRenderAdapterByName(const std::wstring &adapter_name);
+  /**
+   * @brief Add a virtual target and resolve its Windows display name, removing it if enumeration times out.
+   * @param serial_number Display identity used for EDID serial.
+   * @param device_name Display name used for EDID.
+   * @param width Initial width in pixels.
+   * @param height Initial height in pixels.
+   * @param refresh_rate Initial refresh rate in millihertz.
+   * @param guid Stable identity for removal.
+   * @return Windows display name, or an empty name on failure.
+   */
   std::wstring createVirtualDisplay(
     const char *serial_number,
     const char *device_name,

@@ -4,15 +4,15 @@
  */
 #include "virtual_display.h"
 
-#include <algorithm>
-#include <thread>
-#include <vector>
+#include "src/logging.h"
 
+#include <algorithm>
 #include <dxgi.h>
 #include <setupapi.h>
-#include <wrl/client.h>
-
 #include <sudovda/sudovda.h>
+#include <thread>
+#include <vector>
+#include <wrl/client.h>
 
 namespace VDISPLAY {
   using namespace SUDOVDA;
@@ -159,11 +159,14 @@ namespace VDISPLAY {
     const GUID &guid
   ) {
     if (DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
+      BOOST_LOG(error) << "SudoVDA virtual display creation requires an open driver handle.";
       return {};
     }
 
     VIRTUAL_DISPLAY_ADD_OUT output;
     if (!AddVirtualDisplay(DRIVER_HANDLE, width, height, refresh_rate, guid, device_name, serial_number, output)) {
+      const auto winerr = GetLastError();
+      BOOST_LOG(error) << "SudoVDA rejected virtual display creation. Win32 error: " << winerr;
       return {};
     }
 
@@ -172,6 +175,10 @@ namespace VDISPLAY {
     while (!GetAddedDisplayName(output, display_name)) {
       Sleep(retry_interval);
       if (retry_interval > 320) {
+        BOOST_LOG(error) << "SudoVDA created target " << output.TargetId << " but Windows did not enumerate its active display path before the timeout.";
+        if (!removeVirtualDisplay(guid)) {
+          BOOST_LOG(warning) << "Could not remove the virtual display after enumeration timed out.";
+        }
         return {};
       }
 

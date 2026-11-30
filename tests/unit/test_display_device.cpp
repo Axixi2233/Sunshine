@@ -719,3 +719,100 @@ TEST(DisplayDeviceRevert, RedockRestoresPendingSettings) {
   EXPECT_GE(manager_ptr->progress().revert_calls, 2);
   EXPECT_TRUE(wait_until_revert_stops());
 }
+
+namespace {
+  /** @brief Simulate Windows reporting a layout different from the one it just accepted. */
+  class exclusive_settings_manager_t: public redock_settings_manager_t {
+  public:
+    using redock_settings_manager_t::redock_settings_manager_t;
+
+    /**
+     * @brief Return a layout for each successive query, repeating the last layout.
+     * @return An exclusive virtual display or an unexpected second active display.
+     */
+    [[nodiscard]] display_device::EnumeratedDeviceList enumAvailableDevices() const override {
+      const bool exclusive {observations[std::min(reads++, observations.size() - 1)]};
+      return {
+        {.m_device_id = "virtual", .m_info = display_device::EnumeratedDevice::Info {}},
+        {.m_device_id = "physical", .m_info = exclusive ? std::nullopt : std::optional {display_device::EnumeratedDevice::Info {}}}
+      };
+    }
+
+    /**
+     * @brief Return the selected apply result while tracking retries.
+     * @return The simulated Windows apply result.
+     */
+    [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &) override {
+      ++attempts;
+      return result;
+    }
+
+    std::vector<bool> observations {true};  ///< Sequence of layouts seen after applying configuration.
+    mutable std::size_t reads {0};  ///< Number of display enumerations.
+    ApplyResult result {ApplyResult::Ok};  ///< Result returned from each apply.
+    int attempts {0};  ///< Number of apply calls.
+  };
+
+  /**
+   * @brief Build settings for a single named virtual display.
+   * @return Exclusive session settings for the fake virtual display.
+   */
+  config::video_t exclusive_video_config() {
+    config::video_t video_config {};
+    video_config.output_name = "virtual";
+    video_config.dd.configuration_option = config_option_e::ensure_only_display;
+    return video_config;
+  }
+}  // namespace
+
+TEST(ExclusiveDisplay, RequiresStableLayoutAndReappliesAfterAReversion) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<exclusive_settings_manager_t>(persistence)};
+  // Windows briefly reported the correct layout and then turned the physical screen back on.
+  manager->observations = {true, false, true, true};
+  auto *manager_ptr {manager.get()};
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  EXPECT_TRUE(display_device::configure_exclusive_display(exclusive_video_config(), {}));
+  EXPECT_EQ(manager_ptr->attempts, 2);
+  EXPECT_TRUE(display_device::is_only_active_display("virtual"));
+  EXPECT_FALSE(display_device::is_only_active_display("physical"));
+  EXPECT_FALSE(display_device::is_only_active_display(""));
+}
+
+TEST(ExclusiveDisplay, RejectsDualScreenLayoutEvenWhenApplySucceeds) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<exclusive_settings_manager_t>(persistence)};
+  manager->observations = {false};
+  auto *manager_ptr {manager.get()};
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  EXPECT_FALSE(display_device::configure_exclusive_display(exclusive_video_config(), {}));
+  EXPECT_EQ(manager_ptr->attempts, 3);
+  EXPECT_FALSE(display_device::test_revert_retry_is_scheduled());
+}
+
+TEST(ExclusiveDisplay, HandlesUnavailableApiAndInvalidTarget) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  EXPECT_FALSE(display_device::configure_exclusive_display(exclusive_video_config(), {}));
+  EXPECT_FALSE(display_device::is_only_active_display("virtual"));
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<exclusive_settings_manager_t>(persistence)};
+  manager->result = exclusive_settings_manager_t::ApplyResult::ApiTemporarilyUnavailable;
+  auto *manager_ptr {manager.get()};
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  auto invalid {exclusive_video_config()};
+  invalid.output_name.clear();
+  EXPECT_FALSE(display_device::configure_exclusive_display(invalid, {}));
+  EXPECT_EQ(manager_ptr->attempts, 0);
+  EXPECT_FALSE(display_device::configure_exclusive_display(exclusive_video_config(), {}));
+  EXPECT_EQ(manager_ptr->attempts, 3);
+  EXPECT_EQ(manager_ptr->reads, 0U);
+
+  manager_ptr->result = exclusive_settings_manager_t::ApplyResult::DevicePrepFailed;
+  EXPECT_FALSE(display_device::configure_exclusive_display(exclusive_video_config(), {}));
+  EXPECT_EQ(manager_ptr->attempts, 4);
+}

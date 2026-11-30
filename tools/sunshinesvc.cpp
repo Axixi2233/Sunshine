@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <format>
 #include <string>
+#include <string_view>
 #include <Windows.h>
 #include <WtsApi32.h>
 
@@ -136,6 +137,12 @@ HANDLE OpenLogFileHandle() {
   return CreateFileW(log_file_name, GENERIC_WRITE, FILE_SHARE_READ, &security_attributes, CREATE_ALWAYS, 0, nullptr);
 }
 
+/**
+ * @brief Request a graceful exit from the target console without blocking the service stop indefinitely.
+ * @param console_token Token for the console session containing Sunshine.
+ * @param pid Sunshine process to signal.
+ * @return True if the helper completed and sent the shutdown signal.
+ */
 bool RunTerminationHelper(HANDLE console_token, DWORD pid) {
   WCHAR module_path[MAX_PATH];
   GetModuleFileNameW(nullptr, module_path, _countof(module_path));
@@ -157,19 +164,19 @@ bool RunTerminationHelper(HANDLE console_token, DWORD pid) {
     return false;
   }
 
-  // Wait for the termination helper to complete
-  WaitForSingleObject(process_info.hProcess, INFINITE);
-
-  // Check the exit status of the helper process
-  DWORD exit_code;
-  GetExitCodeProcess(process_info.hProcess, &exit_code);
+  // Leave time within the service's 30-second stop hint for the main process to exit.
+  const DWORD result = WaitForSingleObject(process_info.hProcess, 3000);
+  if (result != WAIT_OBJECT_0) {
+    TerminateProcess(process_info.hProcess, ERROR_PROCESS_ABORTED);
+  }
+  DWORD exit_code = ERROR_PROCESS_ABORTED;
+  const bool signaled = result == WAIT_OBJECT_0 && GetExitCodeProcess(process_info.hProcess, &exit_code) && exit_code == 0;
 
   // Cleanup handles
   CloseHandle(process_info.hProcess);
   CloseHandle(process_info.hThread);
 
-  // If the helper process returned 0, it succeeded
-  return exit_code == 0;
+  return signaled;
 }
 
 VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
@@ -291,9 +298,15 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
         case WAIT_OBJECT_0:
           // The service is shutting down, so try to gracefully terminate Sunshine.exe.
           // If it doesn't terminate in 20 seconds, we will forcefully terminate it.
-          if (!RunTerminationHelper(console_token, process_info.dwProcessId) || WaitForSingleObject(process_info.hProcess, 20000) != WAIT_OBJECT_0) {
+          if (const bool signaled = RunTerminationHelper(console_token, process_info.dwProcessId); !signaled || WaitForSingleObject(process_info.hProcess, 20000) != WAIT_OBJECT_0) {
+            const std::string_view message = signaled ?
+                                               "SunshineService: Timed out waiting for Sunshine to exit. Terminating the old process.\r\n" :
+                                               "SunshineService: The graceful stop helper failed or timed out. Terminating the old process.\r\n";
+            DWORD written;
+            WriteFile(log_file_handle, message.data(), static_cast<DWORD>(message.size()), &written, nullptr);
             // If it won't terminate gracefully, kill it now
             TerminateProcess(process_info.hProcess, ERROR_PROCESS_ABORTED);
+            WaitForSingleObject(process_info.hProcess, 2000);
           }
           still_running = false;
           break;

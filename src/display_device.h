@@ -119,18 +119,34 @@ namespace display_device {
   void configure_display(const SingleDisplayConfiguration &config);
 
   /**
+   * @brief Apply an exclusive virtual display configuration and verify that the layout settles.
+   * @param video_config Video settings with the stable virtual display ID and exclusive preparation.
+   * @param session Session resolution, refresh rate and HDR preference.
+   * @return True only after two successive observations show only the requested display active.
+   */
+  [[nodiscard]] bool configure_exclusive_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
+
+  /**
+   * @brief Check whether the requested display is the only active Windows display.
+   * @param device_id Stable display ID to check.
+   * @return True if enumeration reports that display active and all others inactive.
+   */
+  [[nodiscard]] bool is_only_active_display(const std::string &device_id);
+
+  /**
    * @brief Revert the display configuration and restore the previous state.
    *
    * In case the state could not be restored, by default it will be retried again in 5 seconds
    * (repeating indefinitely until success or until persistence is reset).
    * A recovery that still has settings saved for an unavailable display also keeps retrying
    * until that display returns and those settings are restored.
+   * @param immediate Bypass the configured initial delay when the display is about to be removed.
    *
    * @examples
    * revert_configuration();
    * @examples_end
    */
-  void revert_configuration();
+  void revert_configuration(bool immediate = false);
 
   /**
    * @brief Reset persisted display state and the captured initial state.

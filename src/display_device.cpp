@@ -9,10 +9,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <regex>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 // lib includes
@@ -1039,9 +1041,70 @@ namespace display_device {
                                   {.m_sleep_durations = {DEFAULT_RETRY_INTERVAL}});
   }
 
-  void revert_configuration() {
+  namespace {
+    /**
+     * @brief Match the requested display against the full set of active paths in an enumeration.
+     * @param devices Available displays, including inactive devices.
+     * @param device_id Expected active device ID.
+     * @return True when exactly one active device is present and has the expected ID.
+     */
+    bool is_exclusive_layout(const EnumeratedDeviceList &devices, const std::string &device_id) {
+      const auto active = std::ranges::find_if(devices, [](const auto &device) {
+        return device.m_info.has_value();
+      });
+      return active != devices.end() && active->m_device_id == device_id &&
+             std::none_of(std::next(active), devices.end(), [](const auto &device) {
+               return device.m_info.has_value();
+             });
+    }
+  }  // namespace
+
+  bool is_only_active_display(const std::string &device_id) {
+    return !device_id.empty() && is_exclusive_layout(enumerate_devices(), device_id);
+  }
+
+  bool configure_exclusive_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
+    const auto parsed {parse_configuration(video_config, session)};
+    const auto *config {std::get_if<SingleDisplayConfiguration>(&parsed)};
+    if (!config || config->m_device_id.empty() || config->m_device_prep != SingleDisplayConfiguration::DevicePreparation::EnsureOnlyDisplay) {
+      BOOST_LOG(error) << "Invalid exclusive virtual display configuration.";
+      return false;
+    }
+
     std::lock_guard lock {DD_DATA.mutex};
-    revert_configuration_unlocked(revert_option_e::try_indefinitely_with_delay);
+    if (!DD_DATA.sm_instance) {
+      return false;
+    }
+
+    return DD_DATA.sm_instance->execute([config](auto &settings_iface, auto &stop_token) {
+      using enum SettingsManagerInterface::ApplyResult;
+      // An exclusive request must be resolved before the stream starts. Never leave an apply retry running in the background.
+      stop_token.requestStop();
+      for (int attempt = 0; attempt < 3; ++attempt) {
+        const auto result {settings_iface.applySettings(*config)};
+        if (result == Ok) {
+          const bool exclusive {is_exclusive_layout(settings_iface.enumAvailableDevices(), config->m_device_id)};
+          std::this_thread::sleep_for(200ms);
+          if (exclusive && is_exclusive_layout(settings_iface.enumAvailableDevices(), config->m_device_id)) {
+            BOOST_LOG(info) << "Verified exclusive virtual display layout for " << config->m_device_id;
+            return true;
+          }
+        } else if (result == ApiTemporarilyUnavailable) {
+          std::this_thread::sleep_for(200ms);
+        } else {
+          BOOST_LOG(error) << "Failed to apply exclusive virtual display configuration: " << apply_result_name(result);
+          return false;
+        }
+      }
+
+      BOOST_LOG(error) << "Exclusive virtual display layout did not settle for " << config->m_device_id;
+      return false;
+    });
+  }
+
+  void revert_configuration(bool immediate) {
+    std::lock_guard lock {DD_DATA.mutex};
+    revert_configuration_unlocked(immediate ? revert_option_e::try_indefinitely : revert_option_e::try_indefinitely_with_delay);
   }
 
   bool reset_persistence() {

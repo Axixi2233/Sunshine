@@ -610,7 +610,9 @@ namespace proc {
       system_tray::update_tray_stopped(proc::proc.get_last_run_app_name());
 #endif
 
-      display_device::revert_configuration();
+      if (preserve_virtual_display || !virtual_display_active()) {
+        display_device::revert_configuration();
+      }
     }
 
     if (!preserve_virtual_display) {
@@ -645,36 +647,37 @@ namespace proc {
     return _app.name;
   }
 
-  void proc_t::prepare_virtual_display(int app_id, const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session) {
+  bool proc_t::prepare_virtual_display(int app_id, const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session) {
 #ifdef _WIN32
     if (active_virtual_display) {
       BOOST_LOG(info) << "Virtual display is already active; reusing the existing virtual display for app id ["sv << app_id << ']';
-      return;
+      return true;
     }
 
     const auto app_it {find_app(_apps, app_id)};
     if (app_it == std::end(_apps)) {
       BOOST_LOG(warning) << "Skipping virtual display setup because app id ["sv << app_id << "] could not be resolved."sv;
-      return;
+      return true;
     }
 
     const auto requested_mode {resolve_virtual_display_mode(*app_it, *launch_session)};
     const auto has_client_preference {launch_session->virtual_display_mode.has_value()};
     BOOST_LOG(info) << "Evaluating virtual display for app ["sv << app_it->name << "] (id ["sv << app_it->id << "], app_enabled="sv << (app_it->virtual_display ? "true"sv : "false"sv) << ", client_mode="sv << (has_client_preference ? to_string(*launch_session->virtual_display_mode) : "unset"sv) << ')';
     if (!requested_mode.has_value()) {
-      return;
+      return true;
     }
 
+    const auto mode {*requested_mode};
+    const bool exclusive {mode == rtsp_stream::virtual_display_mode_e::exclusive};
     if (!ensure_virtual_display_driver_ready()) {
       BOOST_LOG(warning) << "Skipping virtual display setup for ["sv << app_it->name << "] because the driver is unavailable."sv;
-      return;
+      return !exclusive;
     }
 
     if (!config::video.adapter_name.empty()) {
       std::ignore = VDISPLAY::setRenderAdapterByName(utf_utils::from_utf8(config::video.adapter_name));
     }
 
-    const auto mode {*requested_mode};
     const auto previously_active_device_ids {mode == rtsp_stream::virtual_display_mode_e::extend ? enumerate_active_display_device_ids() : std::vector<std::string> {}};
     const auto width {launch_session->width > 0 ? static_cast<uint32_t>(launch_session->width) : 1920U};
     const auto height {launch_session->height > 0 ? static_cast<uint32_t>(launch_session->height) : 1080U};
@@ -688,8 +691,8 @@ namespace proc {
     const auto serial_number {sanitize_virtual_display_identity(app_it->id + std::string {virtual_display_mode_identity_suffix(mode)}, "VirtualDisp"sv)};
     const auto display_name_w {VDISPLAY::createVirtualDisplay(serial_number.c_str(), device_name.c_str(), width, height, refresh_rate, guid)};
     if (display_name_w.empty()) {
-      BOOST_LOG(warning) << "Virtual display creation failed for ["sv << app_it->name << "]. Falling back to the configured display."sv;
-      return;
+      BOOST_LOG(warning) << "Virtual display creation failed for ["sv << app_it->name << (exclusive ? "]. Exclusive display required."sv : "]. Falling back to the configured display."sv);
+      return !exclusive;
     }
 
     std::ignore = VDISPLAY::changeDisplaySettings(display_name_w.c_str(), width, height, refresh_rate);
@@ -699,7 +702,7 @@ namespace proc {
     if (device_id.empty()) {
       BOOST_LOG(warning) << "Created virtual display ["sv << display_name << "] could not be mapped to a display device id. Removing it."sv;
       std::ignore = VDISPLAY::removeVirtualDisplay(guid);
-      return;
+      return !exclusive;
     }
 
     virtual_display_state_t state;
@@ -724,6 +727,7 @@ namespace proc {
     std::ignore = app_id;
     std::ignore = launch_session;
 #endif
+    return true;
   }
 
   bool proc_t::virtual_display_active() const {
@@ -778,6 +782,8 @@ namespace proc {
     }
 
     const auto state {*active_virtual_display};
+    // Restore the physical layout while Windows can still see the virtual target.
+    display_device::revert_configuration(true);
     config::video.output_name = state.initial_output_name;
     config::video.dd.configuration_option = state.initial_configuration_option;
 
