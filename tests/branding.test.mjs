@@ -15,6 +15,36 @@ test('Simplified Chinese covers login and newly added display and encoder settin
   }
 });
 
+test('configuration sidebar, search and options have Simplified Chinese translations', () => {
+  const web = new URL('../src_assets/common/assets/web/', import.meta.url);
+  const page = readFileSync(new URL('config.html', web), 'utf8');
+  const en = JSON.parse(readFileSync(new URL('public/assets/locale/en.json', web), 'utf8')).config;
+  const zh = JSON.parse(readFileSync(new URL('public/assets/locale/zh.json', web), 'utf8')).config;
+  const tabIds = Array.from(page.matchAll(/\bid: "([^"]+)"/g), match => match[1]);
+  assert.ok(tabIds.length > 6);
+  assert.deepEqual(Object.keys(en.tabs).sort(), tabIds.sort());
+  assert.deepEqual(Object.keys(zh.tabs).sort(), tabIds);
+  for (const id of tabIds) {
+    assert.match(zh.tabs[id], /[\u3400-\u9fff]/, id);
+  }
+  assert.ok(page.includes("{{ $t('config.tabs.' + tab.id) }}"));
+  for (const key of ['search_no_results', 'search_result_count', 'ds5_back_as_touchpad_click', 'ds5_back_as_touchpad_click_desc']) {
+    assert.match(zh[key], /[\u3400-\u9fff]/, key);
+  }
+});
+
+test('file transfer refers to the supported clients in both languages', () => {
+  const locale = new URL('../src_assets/common/assets/web/public/assets/locale/', import.meta.url);
+  const en = JSON.parse(readFileSync(new URL('en.json', locale), 'utf8')).file_transfer;
+  const zh = JSON.parse(readFileSync(new URL('zh.json', locale), 'utf8')).file_transfer;
+  assert.match(zh.intro, /月光\/星光-阿西西/);
+  assert.match(en.intro, /Moonlight \/ Starlight · Axixi/);
+  for (const key of ['intro', 'enable_desc', 'receive_desc', 'shortcuts_desc']) {
+    assert.doesNotMatch(zh[key], /安卓/);
+    assert.doesNotMatch(en[key], /Android/);
+  }
+});
+
 test('product name replaces both original and fork names in translated text', () => {
   assert.equal(productName, 'StarCore星核');
   assert.equal(brandText('你好，Sunshine·阿西西！'), '你好，StarCore星核！');

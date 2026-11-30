@@ -9,6 +9,7 @@
 #include <iterator>
 #include <set>
 #include <sstream>
+#include <system_error>
 #include <vector>
 
 // lib includes
@@ -457,6 +458,37 @@ namespace platf {
     // Free the memory allocated for the SID structure
     LocalFree(SystemSid);
     return ret;
+  }
+
+  void with_desktop_user(const std::function<void()> &callback) {
+    alignas(DWORD) BYTE system_sid[SECURITY_MAX_SID_SIZE];
+    DWORD sid_size = sizeof(system_sid);
+    BOOL system_account = FALSE;
+    if (!CreateWellKnownSid(WinLocalSystemSid, nullptr, system_sid, &sid_size) ||
+        !CheckTokenMembership(nullptr, system_sid, &system_account)) {
+      throw std::system_error(GetLastError(), std::system_category(), "Unable to verify filesystem identity");
+    }
+    if (!system_account) {
+      callback();
+      return;
+    }
+
+    const HANDLE token = retrieve_users_token(false);
+    if (!token) {
+      throw std::system_error(std::make_error_code(std::errc::permission_denied), "Desktop user is unavailable");
+    }
+    auto close_token = util::fail_guard([token] {
+      CloseHandle(token);
+    });
+    if (!ImpersonateLoggedOnUser(token)) {
+      throw std::system_error(GetLastError(), std::system_category(), "Unable to access files as the desktop user");
+    }
+    auto revert = util::fail_guard([] {
+      if (!RevertToSelf()) {
+        std::terminate();
+      }
+    });
+    callback();
   }
 
   // Note: This does NOT append a null terminator

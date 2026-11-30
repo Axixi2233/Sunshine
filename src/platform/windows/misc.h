@@ -7,6 +7,7 @@
 // standard includes
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -15,6 +16,13 @@
 #include <winnt.h>
 
 namespace platf {
+  /**
+   * @brief Run filesystem work using the desktop user's privileges in service mode.
+   * @param callback Synchronous work to run under the user's token.
+   * @throws std::system_error If no desktop token is available or impersonation fails.
+   */
+  void with_desktop_user(const std::function<void()> &callback);
+
   /**
    * @brief Format a Windows status code as a UTF-8 system message.
    *

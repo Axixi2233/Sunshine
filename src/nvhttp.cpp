@@ -6,6 +6,7 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include <charconv>
 #include <filesystem>
 #include <format>
 #include <string>
@@ -24,6 +25,7 @@
 #include "display_control.h"
 #include "display_device.h"
 #include "file_handler.h"
+#include "file_transfer.h"
 #include "globals.h"
 #include "httpcommon.h"
 #include "logging.h"
@@ -32,6 +34,10 @@
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "platform/mic_uplink.h"
+#ifdef _WIN32
+  #include "platform/windows/clipboard.h"
+  #include "platform/windows/misc.h"
+#endif
 #include "process.h"
 #include "rtsp.h"
 #include "stream.h"
@@ -1391,6 +1397,292 @@ namespace nvhttp {
     response->close_connection_after_response = true;
   }
 
+#ifdef _WIN32
+  /**
+   * @brief Send a clipboard error and log only its fixed status code.
+   * @param response GameStream HTTPS response.
+   * @param direction Fixed clipboard action label.
+   * @param reason Error from the Windows clipboard.
+   */
+  static void send_clipboard_error(const resp_https_t &response, std::string_view direction, clipboard::error reason) {
+    using status = SimpleWeb::StatusCode;
+    auto code = status::server_error_service_unavailable;
+    auto message = "clipboard_unavailable"sv;
+    switch (reason) {
+      case clipboard::error::empty:
+        code = status::client_error_conflict;
+        message = "clipboard_empty"sv;
+        break;
+      case clipboard::error::too_large:
+        code = status::client_error_payload_too_large;
+        message = "clipboard_too_large"sv;
+        break;
+      case clipboard::error::invalid_text:
+        code = status::client_error_bad_request;
+        message = "clipboard_invalid_text"sv;
+        break;
+      case clipboard::error::busy:
+        code = status::client_error_conflict;
+        message = "clipboard_busy"sv;
+        break;
+      case clipboard::error::unavailable:
+        break;
+    }
+    BOOST_LOG(warning) << "[CLIPBOARD] direction="sv << direction << " result="sv << message;
+    const nlohmann::json body {{"error", message}};
+    response->write(code, body.dump(), {{"Content-Type", "application/json"}, {"Cache-Control", "no-store"}});
+  }
+
+  /**
+   * @brief Read or write the clipboard for a paired client with an owned active stream.
+   * @details GET replies with UTF-8 plain text. POST accepts UTF-8 plain text and replies
+   *          with HTTP 204. The same 64 KiB limit applies to both directions.
+   * @param response GameStream HTTPS response.
+   * @param request Request with the stream owner ID and optional UTF-8 text.
+   * @param certificate TLS certificate verified for this connection.
+   */
+  static void client_clipboard(const resp_https_t &response, const req_https_t &request, const std::string &certificate) {
+    using status = SimpleWeb::StatusCode;
+    const bool writing = request->method == "POST";
+    const auto direction = writing ? "to_pc"sv : "to_phone"sv;
+    const auto args = request->parse_query_string();
+    if (!stream::owns_display_session(get_arg(args, "uniqueid", ""), certificate, false)) {
+      BOOST_LOG(warning) << "[CLIPBOARD] direction="sv << direction << " result=session_unavailable"sv;
+      response->write(status::client_error_forbidden, R"({"error":"clipboard_session_unavailable"})", {{"Content-Type", "application/json"}, {"Cache-Control", "no-store"}});
+      return;
+    }
+    if (writing) {
+      const auto result = clipboard::write_text(request->content.string());
+      if (!result) {
+        return send_clipboard_error(response, direction, result.error());
+      }
+      response->write(status::success_no_content, {{"Cache-Control", "no-store"}});
+    } else {
+      const auto result = clipboard::read_text();
+      if (!result) {
+        return send_clipboard_error(response, direction, result.error());
+      }
+      response->write(status::success_ok, *result, {{"Content-Type", "text/plain; charset=utf-8"}, {"Cache-Control", "no-store"}});
+    }
+    BOOST_LOG(info) << "[CLIPBOARD] direction="sv << direction << " result=ok"sv;
+  }
+
+  /**
+   * @brief Paired file requests use the active stream's certificate and existing HTTPS listener.
+   * @note The GameStream HTTP event loop owns this object, including the active uploads.
+   */
+  class client_file_service {
+    using json = nlohmann::json;
+    using status = SimpleWeb::StatusCode;
+    using clock = std::chrono::steady_clock;
+
+    /** @brief Owner-bound staging data and last activity time. */
+    struct pending_upload {
+      std::unique_ptr<file_transfer::upload> file;  ///< File in the receiving directory.
+      std::string id;  ///< Client's unique queue item identifier.
+      clock::time_point used;  ///< Last successful operation.
+    };
+
+    std::unordered_map<std::string, pending_upload> uploads;  ///< At most one upload per verified client.
+
+    /** @brief Convert the native Windows path to UTF-8 for JSON. */
+    static std::string utf8(const fs::path &path) {
+      const auto result = path.u8string();
+      return {result.begin(), result.end()};
+    }
+
+    /** @brief Read a nonnegative decimal from a request. */
+    static std::uint64_t number(const args_t &args, const char *key) {
+      const auto text = get_arg(args, key, "");
+      std::uint64_t value {};
+      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+      if (error != std::errc {} || end != text.data() + text.size()) {
+        throw std::invalid_argument("Invalid numeric argument");
+      }
+      return value;
+    }
+
+    /** @brief Convert a configured UTF-8 string to a filesystem path. */
+    static fs::path native_path(std::string_view value) {
+      return fs::path(std::u8string_view(reinterpret_cast<const char8_t *>(value.data()), value.size()));
+    }
+
+    /**
+     * @brief Record a transfer event using approved stage names and a random trace identifier.
+     * @param args Parsed request arguments.
+     * @param result Internal success or failure code.
+     * @param code Response status code.
+     * @param system_error Windows storage error code, or zero.
+     */
+    static void log_transfer(const args_t &args, std::string_view result, status code, int system_error = 0) {
+      const auto action = get_arg(args, "action", "info");
+      const std::array known {"info"sv, "list"sv, "begin"sv, "write"sv, "read"sv, "finish"sv, "abort"sv};
+      const auto stage = std::ranges::find(known, action) == known.end() ? "unknown"sv : std::string_view(action);
+      const auto trace = get_arg(args, "trace", "");
+      const auto value = get_arg(args, "offset", "0");
+      std::uint64_t offset = 0;
+      const auto parsed = std::from_chars(value.data(), value.data() + value.size(), offset);
+      auto &level = result == "ok" ? info : warning;
+      BOOST_LOG(level) << "[FILE_TRANSFER] trace="sv << file_transfer::diagnostic_trace(trace)
+                       << " stage="sv << stage << " offset="sv << (parsed.ec == std::errc {} && parsed.ptr == value.data() + value.size() ? offset : 0)
+                       << " result="sv << result << " http="sv << static_cast<int>(code) << " system_error="sv << system_error;
+    }
+
+    /** @brief Send and log a protocol reply that is readable only by the requesting client. */
+    static void reply(const resp_https_t &response, const args_t &args, status code, const json &body, int system_error = 0) {
+      const auto action = get_arg(args, "action", "info");
+      if (action != "write" || code != status::success_ok) {
+        log_transfer(args, body.value("error", "ok"), code, system_error);
+      }
+      response->write(code, body.dump(), {{"Content-Type", "application/json"}, {"Cache-Control", "no-store"}});
+    }
+
+  public:
+    /**
+     * @brief Return configuration or shared directory entries, or transfer a file chunk.
+     * @param response GameStream HTTPS response.
+     * @param request GameStream HTTPS request.
+     * @param certificate Certificate from this request's verified TLS socket.
+     */
+    void handle(const resp_https_t &response, const req_https_t &request, const std::string &certificate) {
+      const auto args = request->parse_query_string();
+      if (!config::sunshine.file_transfer_enabled) {
+        return reply(response, args, status::client_error_forbidden, {{"error", "disabled"}});
+      }
+      if (!stream::owns_display_session(get_arg(args, "uniqueid", ""), certificate, false)) {
+        // The upload destructor uses the desktop user's permissions for cleanup.
+        uploads.erase(certificate);
+        return reply(response, args, status::client_error_forbidden, {{"error", "no_stream"}});
+      }
+      try {
+        platf::with_desktop_user([&] {
+          handle_files(response, request, certificate, args);
+        });
+      } catch (const std::invalid_argument &) {
+        reply(response, args, status::client_error_bad_request, {{"error", "invalid_file"}});
+      } catch (const std::system_error &error) {
+        reply(response, args, status::server_error_internal_server_error, {{"error", "storage_unavailable"}}, error.code().value());
+      } catch (const std::exception &) {
+        reply(response, args, status::server_error_internal_server_error, {{"error", "storage_unavailable"}});
+      }
+    }
+
+  private:
+    /**
+     * @brief Process a transfer request under the desktop user's filesystem permissions.
+     * @param response GameStream HTTPS response.
+     * @param request GameStream HTTPS request.
+     * @param certificate Verified stream owner.
+     * @param args Parsed request arguments.
+     */
+    void handle_files(const resp_https_t &response, const req_https_t &request, const std::string &certificate, const args_t &args) {
+      const auto action = get_arg(args, "action", "info");
+      const auto timestamp = clock::now();
+      std::erase_if(uploads, [timestamp](const auto &entry) {
+        return timestamp - entry.second.used > std::chrono::minutes(5);
+      });
+      const auto settings = config::decode_file_transfer_paths(config::sunshine.file_transfer_paths);
+      if (request->method == "GET" && action == "info") {
+        json shares = json::array();
+        for (const auto &[id, root] : file_transfer::download_roots(settings, file_transfer::local_drives())) {
+          shares.push_back({{"id", id}, {"name", utf8(root.filename().empty() ? root : root.filename())}});
+        }
+        const auto inbox = file_transfer::receiving_directory(settings);
+        return reply(response, args, status::success_ok, {{"receive_path", utf8(inbox)}, {"shares", std::move(shares)}});
+      }
+
+      if (request->method == "GET" && (action == "list" || action == "read")) {
+        const auto index = number(args, "share");
+        fs::path root;
+        if (index > 0 && index < settings.size()) {
+          root = native_path(settings[index]);
+        } else if (auto drive = file_transfer::local_drive(index)) {
+          root = std::move(drive->path);
+        } else {
+          throw std::invalid_argument("Unknown shared directory");
+        }
+        const auto relative = get_arg(args, "path", "");
+        if (action == "read") {
+          const auto path = file_transfer::resolve(root, relative);
+          if (std::to_string(fs::last_write_time(path).time_since_epoch().count()) != get_arg(args, "version", "")) {
+            throw std::invalid_argument("Source file changed");
+          }
+          const auto offset = number(args, "offset");
+          const auto size = number(args, "size");
+          const auto bytes = file_transfer::download(root, relative, offset, size);
+          if (offset == 0 || bytes.size() == size - offset) {
+            log_transfer(args, "ok", status::success_ok);
+          }
+          response->write(status::success_ok, bytes, {{"Content-Type", "application/octet-stream"}, {"Cache-Control", "no-store"}});
+          return;
+        }
+
+        const auto directory = file_transfer::resolve(root, relative);
+        auto iterator = fs::directory_iterator(directory, fs::directory_options::skip_permission_denied);
+        std::uint64_t next = number(args, "offset");
+        for (std::uint64_t skipped = 0; skipped < next && iterator != fs::directory_iterator {}; ++skipped) {
+          ++iterator;
+        }
+        json entries = json::array();
+        for (int scanned = 0; scanned < 100 && iterator != fs::directory_iterator {}; ++scanned, ++next, ++iterator) {
+          const auto name = utf8(iterator->path().filename());
+          const auto child = relative.empty() ? name : relative + '/' + name;
+          try {
+            const auto path = file_transfer::resolve(root, child);
+            const bool folder = fs::is_directory(path);
+            if (folder || fs::is_regular_file(path)) {
+              const auto time = fs::last_write_time(path);
+              entries.push_back({{"name", name}, {"path", child}, {"directory", folder}, {"size", folder ? 0 : fs::file_size(path)}, {"version", std::to_string(time.time_since_epoch().count())}, {"modified", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::file_clock::to_sys(time).time_since_epoch()).count()}});
+            }
+          } catch (const std::invalid_argument &) {
+            // Skip reserved names or reparse points.
+          } catch (const fs::filesystem_error &) {
+            // A local file can disappear between enumeration and stat.
+          }
+        }
+        return reply(response, args, status::success_ok, {{"entries", std::move(entries)}, {"next", iterator == fs::directory_iterator {} ? json(nullptr) : json(next)}});
+      }
+
+      if (request->method == "POST") {
+        const auto id = get_arg(args, "id", "");
+        if (id.empty() || id.size() > 80) {
+          throw std::invalid_argument("Invalid transfer identifier");
+        }
+        const auto previous = uploads.find(certificate);
+        if (action == "begin") {
+          const auto inbox = file_transfer::receiving_directory(settings);
+          uploads.erase(certificate);
+          if (uploads.size() >= 16) {
+            return reply(response, args, status::client_error_conflict, {{"error", "busy"}});
+          }
+          auto file = std::make_unique<file_transfer::upload>(inbox, get_arg(args, "name", ""), number(args, "size"));
+          uploads.emplace(certificate, pending_upload {std::move(file), id, timestamp});
+          return reply(response, args, status::success_ok, json::object());
+        }
+        if (previous == uploads.end() || previous->second.id != id) {
+          return reply(response, args, status::client_error_not_found, {{"error", "missing_upload"}});
+        }
+        if (action == "write") {
+          const auto offset = number(args, "offset");
+          previous->second.file->append(offset, request->content.string());
+          previous->second.used = timestamp;
+          return reply(response, args, status::success_ok, json::object());
+        }
+        if (action == "finish") {
+          auto file = std::move(previous->second.file);
+          uploads.erase(previous);
+          return reply(response, args, status::success_ok, {{"name", file->finish()}});
+        }
+        if (action == "abort") {
+          uploads.erase(previous);
+          return reply(response, args, status::success_ok, json::object());
+        }
+      }
+      reply(response, args, status::client_error_bad_request, {{"error", "invalid_request"}});
+    }
+  };
+#endif
+
   void microphone_uplink(resp_https_t response, req_https_t request) {
     print_req<SunshineHTTPS>(request);
 
@@ -1518,6 +1810,9 @@ namespace nvhttp {
 
     https_server_t https_server {config::nvhttp.cert, config::nvhttp.pkey};
     http_server_t http_server;
+#ifdef _WIN32
+    client_file_service client_files;
+#endif
 
     // Verify certificates after establishing connection
     https_server.verify = [add_cert](SSL *ssl) {
@@ -1602,6 +1897,18 @@ namespace nvhttp {
       resume(host_audio, resp, req);
     };
     https_server.resource["^/mic-uplink$"]["GET"] = microphone_uplink;
+#ifdef _WIN32
+    // Simple-Web-Server buffers request bodies before routing them.
+    https_server.config.max_request_streambuf_size = 256 * 1024;
+    for (const auto *method : {"GET", "POST"}) {
+      https_server.resource["^/file-transfer$"][method] = [&https_server, &client_files](auto response, auto request) {
+        client_files.handle(response, request, https_server.verified_certificate(request));
+      };
+      https_server.resource["^/clipboard$"][method] = [&https_server](auto response, auto request) {
+        client_clipboard(response, request, https_server.verified_certificate(request));
+      };
+    }
+#endif
     https_server.resource["^/display-devices$"]["GET"] = [&https_server](auto response, auto request) {
       client_displays(response, request, https_server.verified_certificate(request));
     };
@@ -1648,7 +1955,9 @@ namespace nvhttp {
       remote_play::configure((platf::appdata() / "tailcat-bindings.json").string(), http::unique_id, port_http, config::sunshine.tailcat_derp_map);
       tailcat_start = std::jthread {[] {
         // The Web UI can retry a failed startup.
-        if (!remote_play::manage("start").value("status", false)) {
+        const auto started = remote_play::manage("start").value("status", false);
+        remote_play::log_event("start", started ? "ok" : "unavailable");
+        if (!started) {
           BOOST_LOG(warning) << "Remote Play runtime is unavailable";
         }
       }};

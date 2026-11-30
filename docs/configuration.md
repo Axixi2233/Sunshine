@@ -1905,6 +1905,23 @@ See the [DERP deployment guide](remote_play_derp.md) for a single-node example.
 
 ## Config Files
 
+### file_transfer_enabled
+
+On Windows, the top-level **File Transfer** page manages file transfer for Android clients that own an
+active paired stream. It defaults to on when unset. An explicit disabled setting still takes effect.
+Save the change and restart StarCore. The client can transfer files
+over the GameStream HTTPS connection, including through Tailcat.
+
+### file_transfer_paths
+
+Enter an absolute Windows path or select a folder on the File Transfer page. Leave the receiving folder blank
+to use the desktop user's Downloads folder followed by `StarCore`. The Windows tray menu opens the same folder.
+Configured shortcuts appear above the local drives on Android. Browsing is on demand and respects the Windows
+account's permissions. Junctions and symbolic links within download roots are skipped.
+
+The setting is a JSON array with the receiving directory first and shortcuts after it. Example:
+`file_transfer_paths = ["","D:\\Screenshots","E:\\Exports"]`.
+
 ### file_apps
 
 <table>

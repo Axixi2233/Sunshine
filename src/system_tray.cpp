@@ -48,7 +48,9 @@
   #include <chrono>
   #include <csignal>
   #include <format>
+  #include <stdexcept>
   #include <string>
+  #include <system_error>
   #include <thread>
 
   // lib includes
@@ -66,6 +68,8 @@
   #include "process.h"
   #include "src/entry_handler.h"
   #ifdef _WIN32
+    #include "file_transfer.h"
+    #include "platform/windows/misc.h"
     #include "platform/windows/utf_utils.h"
   #endif
 
@@ -116,6 +120,44 @@ namespace system_tray {
   }
 
   #ifdef _WIN32
+  /**
+   * @brief Open the configured file transfer receiving directory in the desktop user's Explorer.
+   * @param item Tray action that was invoked.
+   */
+  void tray_open_receiving_directory_cb([[maybe_unused]] struct tray_menu *item) {
+    const bool chinese = config::sunshine.locale == "zh";
+    try {
+      std::filesystem::path inbox;
+      platf::with_desktop_user([&] {
+        inbox = file_transfer::receiving_directory(config::decode_file_transfer_paths(config::sunshine.file_transfer_paths));
+        std::filesystem::create_directories(inbox);
+        inbox = std::filesystem::canonical(inbox);
+      });
+      std::array<wchar_t, MAX_PATH> windows_path {};
+      const auto length = GetSystemWindowsDirectoryW(windows_path.data(), windows_path.size());
+      if (!length || length >= windows_path.size()) {
+        throw std::runtime_error("Windows Explorer path unavailable");
+      }
+      auto explorer = std::filesystem::path(windows_path.data()) / L"explorer.exe";
+      auto folder = inbox.native();
+      if (folder.ends_with(L'\\')) {
+        folder += L'\\';
+      }
+      auto command = std::format(L"\"{}\" \"{}\"", explorer.native(), folder);
+      boost::filesystem::path working_directory;
+      boost::process::v1::environment environment = boost::this_process::environment();
+      std::error_code error;
+      auto child = platf::run_command(false, true, utf_utils::to_utf8(command), working_directory, environment, nullptr, error, nullptr);
+      if (error) {
+        throw std::system_error(error);
+      }
+      child.detach();
+    } catch (const std::exception &error) {
+      BOOST_LOG(warning) << "Opening the file transfer receiving directory failed: "sv << error.what();
+      MessageBoxW(nullptr, chinese ? L"无法打开接收文件夹。请检查文件传输设置中的保存路径。" : L"Could not open the receiving folder. Check the path in File Transfer settings.", chinese ? L"打开接收文件夹" : L"Open Receiving Folder", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    }
+  }
+
   /**
    * @brief Prompt on the Windows desktop to replace the Web UI account.
    * @param item Tray action that opened the prompt.
@@ -190,19 +232,20 @@ namespace system_tray {
    * @return Null-terminated tray menu entries in display order.
    */
   static auto tray_menu_items(bool chinese) {
-    return std::to_array<struct tray_menu>({
-      {.text = chinese ? "打开 StarCore 星核" : branding::open_label, .cb = tray_open_ui_cb},
-      {.text = "-"},
-      {.text = chinese ? "支持项目" : "Donate", .cb = tray_credits_cb},
-      {.text = "-"},
+    return std::to_array<struct tray_menu>({{.text = chinese ? "打开 StarCore 星核" : branding::open_label, .cb = tray_open_ui_cb},
   #ifdef _WIN32
-      {.text = chinese ? "重置后台账号" : "Reset Web UI Account", .cb = tray_reset_web_credentials_cb},
-      {.text = chinese ? "重置显示设备设置" : "Reset Display Device Config", .cb = tray_reset_display_device_config_cb},
+                                            {.text = chinese ? "打开接收文件夹" : "Open Receiving Folder", .cb = tray_open_receiving_directory_cb},
   #endif
-      {.text = chinese ? "重启" : "Restart", .cb = tray_restart_cb},
-      {.text = chinese ? "退出" : "Quit", .cb = tray_quit_cb},
-      {.text = nullptr}
-    });
+                                            {.text = "-"},
+                                            {.text = chinese ? "支持项目" : "Donate", .cb = tray_credits_cb},
+                                            {.text = "-"},
+  #ifdef _WIN32
+                                            {.text = chinese ? "重置后台账号" : "Reset Web UI Account", .cb = tray_reset_web_credentials_cb},
+                                            {.text = chinese ? "重置显示设备设置" : "Reset Display Device Config", .cb = tray_reset_display_device_config_cb},
+  #endif
+                                            {.text = chinese ? "重启" : "Restart", .cb = tray_restart_cb},
+                                            {.text = chinese ? "退出" : "Quit", .cb = tray_quit_cb},
+                                            {.text = nullptr}});
   }
 
   static auto menu = tray_menu_items(false);  ///< Menu storage retained by the tray library.

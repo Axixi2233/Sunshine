@@ -14,6 +14,9 @@ const qr = ref('')
 const saved = ref(null)
 const enabled = ref(false)
 const derpMap = ref('')
+const checkingDerp = ref(false)
+const derpCheck = ref(null)
+const advancedSettings = ref(null)
 const saving = ref(false)
 const restarting = ref(false)
 const settingsError = ref('')
@@ -64,8 +67,48 @@ async function readSettings() {
   return response.json()
 }
 
+function derpCheckMessage(error) {
+  switch (error) {
+    case 'invalid_url':
+      return 'remote_play.settings_invalid'
+    case 'invalid_map':
+      return 'remote_play.derp_check_invalid_map'
+    case 'fetch_failed':
+      return 'remote_play.derp_check_fetch_failed'
+    case 'timeout':
+      return 'remote_play.derp_check_timeout'
+    default:
+      return 'remote_play.derp_check_unavailable'
+  }
+}
+
+function showDerpSaveFailure(error) {
+  derpCheck.value = { ok: false, message: derpCheckMessage(error) }
+  if (advancedSettings.value) advancedSettings.value.open = true
+}
+
+async function checkDerpMap() {
+  const url = derpMap.value.trim()
+  if (!url || checkingDerp.value || saving.value || restarting.value) return
+  checkingDerp.value = true
+  derpCheck.value = null
+  try {
+    const response = await post('./api/remote-play/derp-check', { derp_map: url })
+    if (!response.ok) throw new Error('DERP check failed')
+    const result = await response.json()
+    derpCheck.value = result.status
+      ? { ok: true, message: 'remote_play.derp_check_success' }
+      : { ok: false, message: derpCheckMessage(result.error) }
+  } catch {
+    derpCheck.value = { ok: false, message: 'remote_play.derp_check_unavailable' }
+  } finally {
+    checkingDerp.value = false
+  }
+}
+
 async function load() {
   settingsError.value = ''
+  derpCheck.value = null
   try {
     const result = await readSettings()
     saved.value = result
@@ -100,7 +143,7 @@ function waitForRestart(attempts = 20) {
 }
 
 async function saveAndRestart() {
-  if (saving.value || restarting.value || busy.value) return
+  if (saving.value || restarting.value || busy.value || checkingDerp.value) return
   saving.value = true
   settingsError.value = ''
   try {
@@ -108,10 +151,16 @@ async function saveAndRestart() {
       const edited = { enabled: enabled.value, derp_map: derpMap.value.trim() }
       const response = await post('./api/remote-play/settings', edited)
       if (response.status === 400) {
-        settingsError.value = 'remote_play.settings_invalid'
+        showDerpSaveFailure('invalid_url')
         return
       }
-      if (!response.ok || !(await response.json()).status) throw new Error('Could not save Remote Play settings')
+      if (!response.ok) throw new Error('Could not save Remote Play settings')
+      const result = await response.json()
+      if (result.derp_check_error) {
+        showDerpSaveFailure(result.derp_check_error)
+        return
+      }
+      if (!result.status) throw new Error('Could not save Remote Play settings')
       saved.value = { ...saved.value, ...edited }
       derpMap.value = edited.derp_map
     }
@@ -195,7 +244,7 @@ onUnmounted(() => {
         <p class="form-text" role="status">
           {{ $t(restarting ? 'remote_play.restarting' : pendingRestart ? 'remote_play.saved_pending_restart' : 'remote_play.restart_note') }}
         </p>
-        <button v-if="dirty || pendingRestart" type="submit" class="btn btn-primary" :disabled="busy || saving || restarting">
+        <button v-if="dirty || pendingRestart" type="submit" class="btn btn-primary" :disabled="busy || saving || restarting || checkingDerp">
           {{ $t('remote_play.save_restart') }}
         </button>
       </div>
@@ -241,13 +290,25 @@ onUnmounted(() => {
       </ul>
       </template>
     </section>
-    <details v-if="saved?.supported" class="mt-4 border-top pt-3">
+    <details v-if="saved?.supported" ref="advancedSettings" class="mt-4 border-top pt-3">
       <summary class="fw-semibold">{{ $t('remote_play.advanced') }}</summary>
       <div class="mt-3">
         <label for="remote-play-derp-map" class="form-label">{{ $t('config.tailcat_derp_map') }}</label>
-        <input id="remote-play-derp-map" form="remote-play-settings" v-model="derpMap" type="url"
-               class="form-control" placeholder="https://config.example.com/derpmap.json"
-               aria-describedby="remote-play-derp-help remote-play-derp-rebind" :disabled="saving || restarting" autocomplete="off">
+        <div class="input-group">
+          <input id="remote-play-derp-map" form="remote-play-settings" v-model="derpMap" type="url"
+                 class="form-control" placeholder="https://config.example.com/derpmap.json"
+                 aria-describedby="remote-play-derp-help remote-play-derp-result remote-play-derp-rebind"
+                 :disabled="saving || restarting || checkingDerp" autocomplete="off" @input="derpCheck = null">
+          <button type="button" class="btn btn-outline-secondary" @click="checkDerpMap"
+                  :disabled="!derpMap.trim() || saving || restarting || checkingDerp">
+            {{ $t(checkingDerp ? 'remote_play.derp_checking' : 'remote_play.derp_check') }}
+          </button>
+        </div>
+        <div id="remote-play-derp-result" role="status">
+          <p v-if="derpCheck" class="form-text mb-0" :class="derpCheck.ok ? 'text-success' : 'text-danger'">
+            {{ $t(derpCheck.message) }}
+          </p>
+        </div>
         <p id="remote-play-derp-help" class="form-text">{{ $t('config.tailcat_derp_map_desc') }}</p>
         <p id="remote-play-derp-rebind" class="form-text">{{ $t('config.tailcat_derp_map_rebind') }}</p>
         <details class="mt-2">

@@ -49,6 +49,24 @@ namespace {
     EXPECT_EQ(enabled, "# Existing comment\ntailcat_remote_play = enabled\ntailcat_derp_map = http://relay.test/map.json\n");
   }
 
+  /** @brief The File Transfer page preserves existing settings and explicit opt-outs. */
+  TEST(ConfigDefaults, ReadsAndUpdatesFileTransferSettings) {
+    EXPECT_EQ(config::read_file_transfer_settings("").enabled, config::sunshine_t {}.file_transfer_enabled);
+    EXPECT_TRUE(config::decode_file_transfer_paths(R"(["D:\\valid",1])").empty());
+    EXPECT_TRUE(config::decode_file_transfer_paths("invalid").empty());
+    const std::string other = "# Keep this comment\r\nupnp = enabled\r\n";
+    const auto existing = other + "file_transfer_enabled = false\r\nfile_transfer_paths = [\"\", \"D:\\\\Old\"]\r\n";
+    EXPECT_FALSE(config::read_file_transfer_settings(existing).enabled);
+    EXPECT_EQ(config::read_file_transfer_settings(existing).paths, (std::vector<std::string> {"", "D:\\Old"}));
+
+    const config::file_transfer_settings_t settings {true, {"D:\\接收[#]", "E:\\快捷目录"}};
+    const auto updated = config::update_file_transfer_settings(existing, settings);
+    EXPECT_TRUE(updated.starts_with(other));
+    EXPECT_EQ(config::update_file_transfer_settings(updated, settings), updated);
+    EXPECT_TRUE(config::read_file_transfer_settings(updated).enabled);
+    EXPECT_EQ(config::read_file_transfer_settings(updated).paths, settings.paths);
+  }
+
   TEST(ConfigDefaults, InputFeaturesMatchDocumentedDefaults) {
     EXPECT_TRUE(config::input.keyboard);
     EXPECT_FALSE(config::input.key_rightalt_to_key_win);

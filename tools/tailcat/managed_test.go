@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +19,74 @@ import (
 	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
 )
+
+func TestCheckDERPMap(t *testing.T) {
+	const valid = `{"Regions":{"901":{"RegionID":901,"Nodes":[{"Name":"relay-1","RegionID":901,"HostName":"relay.example.test","DERPPort":443}]}}}`
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"valid", http.StatusOK, valid, ""},
+		{"missing", http.StatusNotFound, "", "fetch_failed"},
+		{"html", http.StatusOK, "<h1>Sign in</h1>", "fetch_failed"},
+		{"empty", http.StatusOK, "{}", "invalid_map"},
+		{"wrong region ID", http.StatusOK, strings.Replace(valid, "\"RegionID\":901", "\"RegionID\":902", 1), "invalid_map"},
+		{"missing relay host", http.StatusOK, strings.Replace(valid, "relay.example.test", "", 1), "invalid_map"},
+		{"bad port", http.StatusOK, strings.Replace(valid, "443", "65536", 1), "invalid_map"},
+		{"STUN only", http.StatusOK, strings.Replace(valid, "\"DERPPort\":", "\"STUNOnly\":true,\"DERPPort\":", 1), "invalid_map"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if mode := r.Header.Get("Tailcat-Mode"); mode != "server" {
+					t.Errorf("Tailcat-Mode = %q, want server", mode)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			if got := checkDERPMap(t.Context(), server.URL); got != tc.want {
+				t.Fatalf("checkDERPMap = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			_, _ = io.WriteString(w, valid)
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	if got := checkDERPMap(t.Context(), server.URL); got != "" {
+		t.Fatalf("first fetch failed: %s", got)
+	}
+	if got := checkDERPMap(t.Context(), server.URL); got != "fetch_failed" {
+		t.Fatalf("check reused a cached map after the origin failed: %s", got)
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if got := checkDERPMap(ctx, server.URL); got != "timeout" {
+		t.Fatalf("expired deadline was not reported: %s", got)
+	}
+}
+
+func TestRemoteBindingDiagnosticsOmitPrivateValues(t *testing.T) {
+	var events [][2]string
+	previous := reportRemotePlay
+	reportRemotePlay = func(stage, result string) { events = append(events, [2]string{stage, result}) }
+	t.Cleanup(func() { reportRemotePlay = previous })
+
+	h := &remoteHost{config: remoteConfig{HostID: "private-host"}}
+	h.bind("private-peer", bindingRequest{Host: "other-host", Operation: "bind", Token: "private-invite"})
+	h.bind("private-peer", bindingRequest{Host: "private-host", Operation: "status"})
+	if len(events) != 2 || events[0] != [2]string{"binding", "wrong_host"} ||
+		events[1] != [2]string{"authorization", "revoked"} {
+		t.Fatalf("unexpected diagnostic fields: %v", events)
+	}
+}
 
 func TestRemoteBindingLifecycle(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bindings.json")

@@ -4,13 +4,48 @@ package main
 
 /*
 #include <stdlib.h>
+typedef void (*sunshine_diagnostic_fn)(const char *, const char *);
+static inline void sunshine_report_diagnostic(sunshine_diagnostic_fn callback, const char *stage, const char *result) {
+	callback(stage, result);
+}
 */
 import "C"
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
+	"unsafe"
 )
+
+var sunshineDiagnostics struct {
+	sync.RWMutex
+	callback C.sunshine_diagnostic_fn
+}
+
+func init() {
+	reportRemotePlay = func(stage, result string) {
+		sunshineDiagnostics.RLock()
+		callback := sunshineDiagnostics.callback
+		sunshineDiagnostics.RUnlock()
+		if callback == nil {
+			return
+		}
+		name, outcome := C.CString(stage), C.CString(result)
+		defer C.free(unsafe.Pointer(name))
+		defer C.free(unsafe.Pointer(outcome))
+		C.sunshine_report_diagnostic(callback, name, outcome)
+	}
+}
+
+// tc_set_sunshine_diagnostics connects the bridge to StarCore's existing log sink.
+//
+//export tc_set_sunshine_diagnostics
+func tc_set_sunshine_diagnostics(callback C.sunshine_diagnostic_fn) {
+	sunshineDiagnostics.Lock()
+	sunshineDiagnostics.callback = callback
+	sunshineDiagnostics.Unlock()
+}
 
 var managedBridge struct {
 	sync.Mutex
@@ -21,8 +56,6 @@ var managedBridge struct {
 //
 //export tc_manage_sunshine
 func tc_manage_sunshine(input *C.char) *C.char {
-	managedBridge.Lock()
-	defer managedBridge.Unlock()
 	var request struct {
 		remoteConfig
 		Action string `json:"action"`
@@ -32,6 +65,15 @@ func tc_manage_sunshine(input *C.char) *C.char {
 	if json.Unmarshal([]byte(C.GoString(input)), &request) != nil {
 		return encodeAdmin(output)
 	}
+	if request.Action == "check_derp_map" {
+		if problem := checkDERPMap(context.Background(), request.DERPMap); problem != "" {
+			return encodeAdmin(map[string]any{"status": false, "error": problem})
+		}
+		return encodeAdmin(map[string]bool{"status": true})
+	}
+
+	managedBridge.Lock()
+	defer managedBridge.Unlock()
 	if request.Action == "stop" {
 		if h := managedBridge.host; h != nil {
 			h.cancel()

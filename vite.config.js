@@ -69,6 +69,7 @@ export default defineConfig({
                 apps: resolve(assetsSrcPath, 'apps.html'),
                 config: resolve(assetsSrcPath, 'config.html'),
                 featured: resolve(assetsSrcPath, 'featured.html'),
+                fileTransfer: resolve(assetsSrcPath, 'file-transfer.html'),
                 index: resolve(assetsSrcPath, 'index.html'),
                 logout: resolve(assetsSrcPath, 'logout.html'),
                 login: resolve(assetsSrcPath, 'login.html'),

@@ -700,6 +700,19 @@ namespace safe {
       return ptr_t {this};
     }
 
+    /**
+     * @brief Take a reference without constructing an inactive shared object.
+     * @return Reference to the current object, or an empty handle.
+     */
+    [[nodiscard]] ptr_t ref_existing() {
+      std::lock_guard lg {_lock};
+      if (!_count) {
+        return ptr_t {nullptr};
+      }
+      ++_count;
+      return ptr_t {this};
+    }
+
   private:
     construct_f _construct;
     destruct_f _destruct;

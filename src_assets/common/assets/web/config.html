@@ -34,10 +34,10 @@
         </option>
       </datalist>
       <span v-if="searchQuery && searchResults.length === 0" class="text-muted small flex-shrink-0">
-        No results found for "{{ searchQuery }}"
+        {{ $t('config.search_no_results', { query: searchQuery }) }}
       </span>
       <span v-else-if="searchQuery" class="text-muted small flex-shrink-0">
-        Found {{ searchResults.length }} result(s)
+        {{ $t('config.search_result_count', searchResults.length) }}
       </span>
     </div>
 
@@ -50,7 +50,7 @@
               <a class="nav-link" :class="{'active': tab.id === currentTab}" href="#"
                 @click="currentTab = tab.id">
                 <component :is="getTabIcon(tab.id)" :size="18" class="icon"></component>
-                {{tab.name}}
+                {{ $t('config.tabs.' + tab.id) }}
               </a>
             </li>
           </ul>
@@ -61,7 +61,7 @@
                 <a class="nav-link" :class="{'active': tab.id === currentTab}" href="#"
                   @click="currentTab = tab.id">
                   <component :is="getTabIcon(tab.id)" :size="18" class="icon"></component>
-                  {{tab.name}}
+                  {{ $t('config.tabs.' + tab.id) }}
                 </a>
               </li>
             </ul>
@@ -208,7 +208,6 @@
         tabs: [ // TODO: Move the options to each Component instead, encapsulate.
           {
             id: "general",
-            name: "General",
             options: {
               "locale": "zh",
               "sunshine_name": "",
@@ -220,7 +219,6 @@
           },
           {
             id: "input",
-            name: "Input",
             options: {
               "controller": "enabled",
               "gamepad": "auto",
@@ -243,7 +241,6 @@
           },
           {
             id: "av",
-            name: "Audio/Video",
             options: {
               "audio_sink": "",
               "virtual_sink": "",
@@ -271,7 +268,6 @@
           },
           {
             id: "network",
-            name: "Network",
             options: {
               "upnp": "disabled",
               "tailcat_remote_play": "false",
@@ -290,7 +286,6 @@
           },
           {
             id: "files",
-            name: "Config Files",
             options: {
               "file_apps": "",
               "credentials_file": "",
@@ -302,7 +297,6 @@
           },
           {
             id: "advanced",
-            name: "Advanced",
             options: {
               "fec_percentage": 20,
               "qp": 28,
@@ -316,7 +310,6 @@
           },
           {
             id: "nv",
-            name: "NVIDIA NVENC Encoder",
             options: {
               "nvenc_preset": 1,
               "nvenc_twopass": "quarter_res",
@@ -331,7 +324,6 @@
           },
           {
             id: "qsv",
-            name: "Intel QuickSync Encoder",
             options: {
               "qsv_preset": "medium",
               "qsv_coder": "auto",
@@ -340,7 +332,6 @@
           },
           {
             id: "amd",
-            name: "AMD AMF Encoder",
             options: {
               "amd_usage": "ultralowlatency",
               "amd_rc": "vbr_latency",
@@ -354,7 +345,6 @@
           },
           {
             id: "vt",
-            name: "VideoToolbox Encoder",
             options: {
               "vt_coder": "auto",
               "vt_software": "auto",
@@ -363,7 +353,6 @@
           },
           {
             id: "vaapi",
-            name: "VA-API Encoder",
             options: {
               "vaapi_blbrc": "disabled",
               "vaapi_quality": "auto",
@@ -373,7 +362,6 @@
           },
           {
             id: "vulkan",
-            name: "Vulkan Encoder",
             options: {
               "vk_tune": 2,
               "vk_rc_mode": 2,
@@ -381,7 +369,6 @@
           },
           {
             id: "sw",
-            name: "Software Encoder",
             options: {
               "sw_preset": "superfast",
               "sw_tune": "zerolatency",
@@ -409,8 +396,8 @@
           Object.keys(tab.options).forEach(key => {
             options.push({
               key: key,
-              label: key.replaceAll('_', ' ').replaceAll(/\b\w/g, l => l.toUpperCase()),
-              tab: tab.name,
+              label: this.$t('config.' + key),
+              tab: this.$t('config.tabs.' + tab.id),
               tabId: tab.id
             });
           });
@@ -422,6 +409,7 @@
         const query = this.searchQuery.toLowerCase();
         return this.allConfigOptions.filter(option =>
           option.key.toLowerCase().includes(query) ||
+          option.key.replaceAll('_', ' ').toLowerCase().includes(query) ||
           option.label.toLowerCase().includes(query)
         );
       }
@@ -509,6 +497,8 @@
         let config = this.serialize();
         delete config.tailcat_remote_play;
         delete config.tailcat_derp_map;
+        delete config.file_transfer_enabled;
+        delete config.file_transfer_paths;
 
         // delete default values from this.config
         this.tabs.forEach(tab => {

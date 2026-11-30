@@ -2805,7 +2805,7 @@ namespace stream {
     if (unique_id.empty() || client_cert.empty()) {
       return false;
     }
-    auto ref = broadcast.ref();
+    auto ref = broadcast.ref_existing();
     if (!ref) {
       return false;
     }

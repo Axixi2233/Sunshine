@@ -83,22 +83,25 @@ namespace {
     const bool chinese = config::sunshine.locale == "zh";
     EXPECT_STREQ(tray_data.menu[0].text, chinese ? "打开 StarCore 星核" : branding::open_label);
     EXPECT_NE(tray_data.menu[0].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[1].text, "-");
-    EXPECT_EQ(tray_data.menu[1].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[2].text, chinese ? "支持项目" : "Donate");
-    EXPECT_EQ(tray_data.menu[2].submenu, nullptr);
-    EXPECT_NE(tray_data.menu[2].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[3].text, "-");
-
   #ifdef _WIN32
-    EXPECT_STREQ(tray_data.menu[4].text, chinese ? "重置后台账号" : "Reset Web UI Account");
-    EXPECT_NE(tray_data.menu[4].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[5].text, chinese ? "重置显示设备设置" : "Reset Display Device Config");
+    EXPECT_STREQ(tray_data.menu[1].text, chinese ? "打开接收文件夹" : "Open Receiving Folder");
+    EXPECT_NE(tray_data.menu[1].cb, nullptr);
+    constexpr int first_separator = 2;
+    EXPECT_STREQ(tray_data.menu[5].text, chinese ? "重置后台账号" : "Reset Web UI Account");
     EXPECT_NE(tray_data.menu[5].cb, nullptr);
-    constexpr int restart_index = 6;
+    EXPECT_STREQ(tray_data.menu[6].text, chinese ? "重置显示设备设置" : "Reset Display Device Config");
+    EXPECT_NE(tray_data.menu[6].cb, nullptr);
+    constexpr int restart_index = 7;
   #else
+    constexpr int first_separator = 1;
     constexpr int restart_index = 4;
   #endif
+    EXPECT_STREQ(tray_data.menu[first_separator].text, "-");
+    EXPECT_EQ(tray_data.menu[first_separator].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[first_separator + 1].text, chinese ? "支持项目" : "Donate");
+    EXPECT_EQ(tray_data.menu[first_separator + 1].submenu, nullptr);
+    EXPECT_NE(tray_data.menu[first_separator + 1].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[first_separator + 2].text, "-");
     EXPECT_STREQ(tray_data.menu[restart_index].text, chinese ? "重启" : "Restart");
     EXPECT_NE(tray_data.menu[restart_index].cb, nullptr);
     EXPECT_STREQ(tray_data.menu[restart_index + 1].text, chinese ? "退出" : "Quit");

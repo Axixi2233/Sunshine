@@ -970,6 +970,22 @@ TEST_F(BrowseDirectoryTest, BrowseListsValidDirectory) {
   ASSERT_TRUE(json["entries"].is_array());
 }
 
+/** @brief Directory browsing preserves UTF-8 names and paths for the folder picker. */
+TEST_F(BrowseDirectoryTest, BrowseDirectoryPreservesUnicode) {
+  const auto dir = browse_test_dir / std::filesystem::path(u8"接收目录");
+  std::filesystem::create_directory(dir);
+  const auto encoded = dir.u8string();
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  const auto response = client->request("GET", browse_url({encoded.begin(), encoded.end()}, "directory"), "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto result = nlohmann::json::parse(response->content.string());
+  const auto path = result["path"].get<std::string>();
+  EXPECT_EQ(std::filesystem::path(std::u8string(path.begin(), path.end())), std::filesystem::canonical(dir));
+  const auto entries = confighttp::build_browse_entries(browse_test_dir, "directory");
+  EXPECT_NE(find_entry(entries, "接收目录"), entries.end());
+}
+
 // Test: returned 'path' field matches the requested directory
 TEST_F(BrowseDirectoryTest, BrowseResponsePathMatchesRequest) {
   SimpleWeb::CaseInsensitiveMultimap headers;

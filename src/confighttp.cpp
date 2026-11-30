@@ -24,6 +24,7 @@
 #include <Simple-Web-Server/server_https.hpp>
 
 #ifdef _WIN32
+  #include "file_transfer.h"
   #include "platform/windows/misc.h"
 
   #include <vector>
@@ -1053,7 +1054,12 @@ namespace confighttp {
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "application/json");
     headers.emplace("Cache-Control", "no-store");
-    response->write(remote_play::manage(action, body.value("peer", std::string {})).dump(), headers);
+    const auto result = remote_play::manage(action, body.value("peer", std::string {}));
+    const auto success = result.value("status", false);
+    if (action != "list" || !success) {
+      remote_play::log_event(action.c_str(), success ? "ok" : "failed");
+    }
+    response->write(result.dump(), headers);
   }
 
   /**
@@ -1271,7 +1277,9 @@ namespace confighttp {
     if (url.empty()) {
       return true;
     }
-    if (std::ranges::any_of(url, [](unsigned char c) { return c <= ' ' || c == 0x7f || c == '#' || c == '\\'; })) {
+    if (std::ranges::any_of(url, [](unsigned char c) {
+          return c <= ' ' || c == 0x7f || c == '#' || c == '\\';
+        })) {
       return false;
     }
     if (!boost::istarts_with(url, "https://") && !boost::istarts_with(url, "http://")) {
@@ -1280,6 +1288,50 @@ namespace confighttp {
     const auto host_path = url.substr(url.find("://") + 3);
     const auto authority = host_path.substr(0, host_path.find_first_of("/?"));
     return !authority.empty() && authority.front() != ':' && authority.find('@') == std::string_view::npos;
+  }
+
+  /**
+   * @brief Validate a custom URL using the same DERP map loader as the running host.
+   * @param url Proposed URL, or empty for the default map.
+   * @return Validation status and a stable error code.
+   */
+  static nlohmann::json validate_derp_map(const std::string &url) {
+    if (url.empty()) {
+      remote_play::log_event("derp_check", "default");
+      return {{"status", true}};
+    }
+    if (!valid_derp_map_url(url)) {
+      remote_play::log_event("derp_check", "invalid_url");
+      return {{"status", false}, {"error", "invalid_url"}};
+    }
+    const auto result = remote_play::check_derp_map(url);
+    if (result.value("status", false)) {
+      remote_play::log_event("derp_check", "ok");
+    } else {
+      const auto reason = result.value("error", "unavailable");
+      remote_play::log_event("derp_check", reason.c_str());
+    }
+    return result;
+  }
+
+  /**
+   * @brief Check a proposed DERP map on the StarCore host without changing settings.
+   * @param response HTTPS response.
+   * @param request Authenticated, CSRF-checked request with the map URL.
+   */
+  void checkRemotePlayDerpMap(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json") ||
+        !authenticate(response, request) ||
+        !validate_csrf_token(response, request, get_client_id(request))) {
+      return;
+    }
+    const auto raw = request->content.string();
+    const auto body = raw.size() <= 4096 ? nlohmann::json::parse(raw, nullptr, false) : nlohmann::json {};
+    if (!body.is_object() || body.size() != 1 || !body.contains("derp_map") || !body["derp_map"].is_string()) {
+      bad_request(response, request, "Invalid DERP map request");
+      return;
+    }
+    send_response(response, validate_derp_map(body["derp_map"].get_ref<const std::string &>()));
   }
 
   /**
@@ -1296,15 +1348,100 @@ namespace confighttp {
     const auto raw = request->content.string();
     const auto body = raw.size() <= 4096 ? nlohmann::json::parse(raw, nullptr, false) : nlohmann::json {};
     if (!body.is_object() || body.size() != 2 || !body.contains("enabled") || !body["enabled"].is_boolean() ||
-        !body.contains("derp_map") || !body["derp_map"].is_string() || !valid_derp_map_url(body["derp_map"].get_ref<const std::string &>())) {
+        !body.contains("derp_map") || !body["derp_map"].is_string()) {
       bad_request(response, request, "Invalid Remote Play settings");
+      return;
+    }
+    const config::remote_play_settings_t saved {body["enabled"].get<bool>(), body["derp_map"].get<std::string>()};
+    {
+      std::lock_guard lock {web_config_mutex};
+      const auto contents = file_handler::read_file(config::sunshine.config_file.c_str());
+      if (saved.derp_map.empty() || saved.derp_map == config::read_remote_play_settings(contents).derp_map) {
+        send_response(response, {{"status", replace_web_config(config::update_remote_play_settings(contents, saved))}});
+        return;
+      }
+    }
+    // Probe outside the config lock so other pages can still read and save settings.
+    if (!valid_derp_map_url(saved.derp_map)) {
+      remote_play::log_event("derp_check", "invalid_url");
+      bad_request(response, request, "Invalid Remote Play settings");
+      return;
+    }
+    const auto validation = validate_derp_map(saved.derp_map);
+    if (!validation.value("status", false)) {
+      send_response(response, {{"status", false}, {"derp_check_error", validation.value("error", "unavailable")}});
       return;
     }
     std::lock_guard lock {web_config_mutex};
     const auto contents = file_handler::read_file(config::sunshine.config_file.c_str());
-    const config::remote_play_settings_t saved {body["enabled"].get<bool>(), body["derp_map"].get<std::string>()};
     send_response(response, {{"status", replace_web_config(config::update_remote_play_settings(contents, saved))}});
   }
+
+  /**
+   * @brief Return saved and active file transfer settings for the Web UI.
+   * @param response HTTPS response.
+   * @param request Authenticated settings request.
+   */
+  void getFileTransferSettings(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+#ifdef _WIN32
+    std::lock_guard lock {web_config_mutex};
+    const auto saved = config::read_file_transfer_settings(file_handler::read_file(config::sunshine.config_file.c_str()));
+    const auto active_paths = config::decode_file_transfer_paths(config::sunshine.file_transfer_paths);
+    std::string default_path;
+    try {
+      platf::with_desktop_user([&] {
+        const auto path = file_transfer::default_inbox().u8string();
+        default_path.assign(path.begin(), path.end());
+      });
+    } catch (const std::exception &) {
+      // Leave the generic Downloads hint available if no desktop is logged in.
+    }
+    send_response(response, {{"status", true}, {"supported", true}, {"enabled", saved.enabled}, {"paths", saved.paths}, {"active_enabled", config::sunshine.file_transfer_enabled}, {"active_paths", active_paths}, {"default_path", default_path}});
+#else
+    send_response(response, {{"status", true}, {"supported", false}});
+#endif
+  }
+
+#ifdef _WIN32
+  /**
+   * @brief Save only the transfer switch and Windows paths for the next start.
+   * @param response HTTPS response.
+   * @param request Authenticated and CSRF-checked settings request.
+   */
+  void saveFileTransferSettings(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json") ||
+        !authenticate(response, request) ||
+        !validate_csrf_token(response, request, get_client_id(request))) {
+      return;
+    }
+    const auto raw = request->content.string();
+    const auto body = raw.size() <= 256 * 1024 ? nlohmann::json::parse(raw, nullptr, false) : nlohmann::json {};
+    if (!body.is_object() || body.size() != 2 || !body.contains("enabled") || !body["enabled"].is_boolean() ||
+        !body.contains("paths") || !body["paths"].is_array() || body["paths"].size() > 65) {
+      return bad_request(response, request, "Invalid file transfer settings");
+    }
+    const auto &paths = body["paths"];
+    for (const auto &value : paths) {
+      if (!value.is_string()) {
+        return bad_request(response, request, "Invalid file transfer path");
+      }
+      const auto &path = value.get_ref<const std::string &>();
+      if (path.size() > 8192 || std::ranges::any_of(path, [](unsigned char ch) {
+            return ch < 32;
+          }) ||
+          (!path.empty() && !fs::path(std::u8string(path.begin(), path.end())).is_absolute())) {
+        return bad_request(response, request, "File transfer paths must be absolute");
+      }
+    }
+    const config::file_transfer_settings_t saved {body["enabled"].get<bool>(), paths.get<std::vector<std::string>>()};
+    std::lock_guard lock {web_config_mutex};
+    const auto contents = file_handler::read_file(config::sunshine.config_file.c_str());
+    send_response(response, {{"status", replace_web_config(config::update_file_transfer_settings(contents, saved))}});
+  }
+#endif
 
   /**
    * @brief Get the locale setting. This endpoint does not require authentication.
@@ -1363,7 +1500,8 @@ namespace confighttp {
       nlohmann::json input_tree = nlohmann::json::parse(ss);
       std::lock_guard lock {web_config_mutex};
       const auto existing = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
-      for (const auto *key : {"tailcat_remote_play", "tailcat_derp_map"}) {
+      input_tree.erase("tailcat_derp_map");
+      for (const auto *key : {"tailcat_remote_play", "tailcat_derp_map", "file_transfer_enabled", "file_transfer_paths"}) {
         if (!input_tree.contains(key) && existing.contains(key)) {
           input_tree[key] = existing.at(key);
         }
@@ -1954,6 +2092,16 @@ namespace confighttp {
 #endif
   }
 
+  /**
+   * @brief Encode a native filesystem path as UTF-8 for the Web UI.
+   * @param path Filesystem path.
+   * @return UTF-8 path.
+   */
+  static std::string browse_path_utf8(const fs::path &path) {
+    const auto utf8 = path.u8string();
+    return {utf8.begin(), utf8.end()};
+  }
+
 #ifdef _WIN32
   /**
    * @brief Builds a JSON array of available Windows drive letters.
@@ -2008,8 +2156,8 @@ namespace confighttp {
         }
 
         nlohmann::json file_entry;
-        file_entry["name"] = it->path().filename().string();
-        file_entry["path"] = it->path().string();
+        file_entry["name"] = browse_path_utf8(it->path().filename());
+        file_entry["path"] = browse_path_utf8(it->path());
         file_entry["type"] = is_dir ? "directory" : "file";
         entries.push_back(file_entry);
       } catch (const fs::filesystem_error &e) {
@@ -2038,21 +2186,16 @@ namespace confighttp {
   }
 
   /**
-   * @brief Browse the server filesystem.
+   * @brief Browse the server filesystem, optionally restricting the result to directories.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
+   * @param directories_only Force the directory filter for the File Transfer picker.
    * @note On Windows, an empty or root path returns the list of available drive letters.
    * @note On non-Windows, an empty path defaults to the filesystem root ("/").
    *
    * @api_examples{/api/browse?path=/home/user&type=directory| GET| null}
    */
-  void browseDirectory(const resp_https_t &response, const req_https_t &request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
+  static void browse_paths(const resp_https_t &response, const req_https_t &request, bool directories_only) {
     try {
       const auto query_params = request->parse_query_string();
 
@@ -2062,7 +2205,9 @@ namespace confighttp {
       }
 
       std::string type_str = "any";
-      if (const auto type_it = query_params.find("type"); type_it != query_params.end() && !type_it->second.empty()) {
+      if (directories_only) {
+        type_str = "directory";
+      } else if (const auto type_it = query_params.find("type"); type_it != query_params.end() && !type_it->second.empty()) {
         type_str = type_it->second;
       }
 
@@ -2085,7 +2230,7 @@ namespace confighttp {
 #endif
 
       // Normalize the path
-      fs::path dir_path = fs::weakly_canonical(fs::path(path_str));
+      fs::path dir_path = fs::weakly_canonical(fs::path(std::u8string(path_str.begin(), path_str.end())));
 
       // If the path points to a file, use its parent directory
       std::error_code ec;
@@ -2103,15 +2248,15 @@ namespace confighttp {
         return;
       }
 
-      output_tree["path"] = dir_path.string();
+      output_tree["path"] = browse_path_utf8(dir_path);
 
       // Determine the parent path for the "Up" navigation
       const fs::path parent = dir_path.parent_path();
 #ifdef _WIN32
       // At a drive root (e.g., C:\) the parent equals itself; signal the drive list with an empty string
-      output_tree["parent"] = (parent == dir_path) ? "" : parent.string();
+      output_tree["parent"] = (parent == dir_path) ? "" : browse_path_utf8(parent);
 #else
-      output_tree["parent"] = parent.string();
+      output_tree["parent"] = browse_path_utf8(parent);
 #endif
 
       output_tree["entries"] = build_browse_entries(dir_path, type_str);
@@ -2121,6 +2266,38 @@ namespace confighttp {
       bad_request(response, request, e.what());
     }
   }
+
+  /**
+   * @brief Browse files for authenticated Web UI application settings.
+   * @param response HTTPS response.
+   * @param request Authenticated browse request.
+   */
+  void browseDirectory(const resp_https_t &response, const req_https_t &request) {
+    if (authenticate(response, request)) {
+      print_req(request);
+      browse_paths(response, request, false);
+    }
+  }
+
+#ifdef _WIN32
+  /**
+   * @brief Select a host folder using the desktop user's permissions.
+   * @param response HTTPS response.
+   * @param request Authenticated browse request.
+   */
+  void browseFileTransferDirectory(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+    try {
+      platf::with_desktop_user([&] {
+        browse_paths(response, request, true);
+      });
+    } catch (const std::exception &) {
+      bad_request(response, request, "Unable to browse folders for the desktop user");
+    }
+  }
+#endif
 
   /**
    * @brief Start the HTTPS configuration server.
@@ -2167,6 +2344,7 @@ namespace confighttp {
     server.resource["^/password/?$"]["GET"] = page_handler("password.html");
     server.resource["^/pin/?$"]["GET"] = page_handler("pin.html");
     server.resource["^/remote-play$"]["GET"] = page_handler("remote-play.html");
+    server.resource["^/file-transfer$"]["GET"] = page_handler("file-transfer.html");
     server.resource["^/troubleshooting/?$"]["GET"] = page_handler("troubleshooting.html");
     server.resource["^/welcome/?$"]["GET"] = page_handler("welcome.html", false, true);
 
@@ -2185,6 +2363,12 @@ namespace confighttp {
     server.resource["^/api/remote-play$"]["POST"] = manageRemotePlay;
     server.resource["^/api/remote-play/settings$"]["GET"] = getRemotePlaySettings;
     server.resource["^/api/remote-play/settings$"]["POST"] = saveRemotePlaySettings;
+    server.resource["^/api/remote-play/derp-check$"]["POST"] = checkRemotePlayDerpMap;
+    server.resource["^/api/file-transfer/settings$"]["GET"] = getFileTransferSettings;
+#ifdef _WIN32
+    server.resource["^/api/file-transfer/settings$"]["POST"] = saveFileTransferSettings;
+    server.resource["^/api/file-transfer/browse$"]["GET"] = browseFileTransferDirectory;
+#endif
     server.resource["^/api/config$"]["GET"] = getConfig;
     server.resource["^/api/config$"]["POST"] = saveConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;

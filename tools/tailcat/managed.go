@@ -27,6 +27,58 @@ import (
 const bindingPort = 1 // Reserved only inside the Tailcat tunnel.
 const inviteLifetime = 5 * time.Minute
 
+// reportRemotePlay receives only fixed event names and status codes.
+var reportRemotePlay = func(string, string) {}
+
+// uncachedDERPMap prevents discovery's cached results from masking a broken URL.
+type uncachedDERPMap struct{}
+
+func (uncachedDERPMap) Get(string) ([]byte, string, time.Time, bool) {
+	return nil, "", time.Time{}, false
+}
+
+func (uncachedDERPMap) Put(string, []byte, string) error {
+	return nil
+}
+
+// checkDERPMap fetches the proposed map without starting or disturbing a Tailcat session.
+func checkDERPMap(ctx context.Context, url string) string {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	dm, err := tailcat.FetchDERPMap(ctx, tailcat.DERPMapURL(url), tailcat.ExpandForServer, uncachedDERPMap{})
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "timeout"
+		}
+		return "fetch_failed"
+	}
+
+	hasRelay := false
+	for id, region := range dm.Regions {
+		if region == nil {
+			continue
+		}
+		if id <= 0 || region.RegionID != id {
+			return "invalid_map"
+		}
+		for _, node := range region.Nodes {
+			if node == nil || node.STUNOnly {
+				continue
+			}
+			host := node.HostName
+			if host == "" || (net.ParseIP(host) == nil && strings.ContainsAny(host, " \t\r\n:/\\?#@")) ||
+				(node.RegionID != 0 && node.RegionID != id) || node.DERPPort < 0 || node.DERPPort > 65535 || node.InsecureForTests {
+				return "invalid_map"
+			}
+			hasRelay = true
+		}
+	}
+	if !hasRelay {
+		return "invalid_map"
+	}
+	return ""
+}
+
 type remoteDevice struct {
 	Key     string `json:"key"`
 	Name    string `json:"name"`
@@ -127,6 +179,8 @@ func (h *remoteHost) handle(ctx context.Context, conn net.Conn, ch channel) {
 		var request bindingRequest
 		if json.NewDecoder(io.LimitReader(conn, 4096)).Decode(&request) == nil {
 			json.NewEncoder(conn).Encode(h.bind(peer, request))
+		} else {
+			reportRemotePlay("binding", "invalid_request")
 		}
 		return
 	}
@@ -155,7 +209,14 @@ func (h *remoteHost) handle(ctx context.Context, conn net.Conn, ch channel) {
 	proxy(flow, conn, ch)
 }
 
-func (h *remoteHost) bind(peer string, request bindingRequest) bindingReply {
+func (h *remoteHost) bind(peer string, request bindingRequest) (reply bindingReply) {
+	defer func() {
+		if request.Operation == "status" {
+			reportRemotePlay("authorization", reply.Status)
+		} else {
+			reportRemotePlay("binding", reply.Status)
+		}
+	}()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !strings.EqualFold(request.Host, h.config.HostID) {

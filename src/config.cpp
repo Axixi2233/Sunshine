@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <thread>
 #include <unordered_map>
@@ -18,6 +19,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
+#include <nlohmann/json.hpp>
 
 // local includes
 #include "config.h"
@@ -1043,7 +1045,13 @@ namespace config {
     return vars;
   }
 
-  std::string update_remote_play_settings(std::string_view contents, const remote_play_settings_t &settings) {
+  /**
+   * @brief Copy configuration text while removing the keys managed by a dedicated settings page.
+   * @param contents Raw configuration text.
+   * @param keys Keys to remove.
+   * @return Remaining text, with a trailing newline if nonempty.
+   */
+  static std::string without_settings(std::string_view contents, std::initializer_list<std::string_view> keys) {
     std::string result;
     const auto end = contents.end();
     for (auto pos = contents.begin(); pos != end;) {
@@ -1054,7 +1062,7 @@ namespace config {
       if (next != end && *next == '\n') {
         ++next;
       }
-      if (!option || (option->first != "tailcat_remote_play" && option->first != "tailcat_derp_map")) {
+      if (!option || std::ranges::find(keys, option->first) == keys.end()) {
         result.append(pos, next);
       } else {
         // Keep preceding blank lines while dropping the indentation of the removed entry.
@@ -1067,11 +1075,54 @@ namespace config {
     if (!result.empty() && result.back() != '\n') {
       result += '\n';
     }
+    return result;
+  }
+
+  std::string update_remote_play_settings(std::string_view contents, const remote_play_settings_t &settings) {
+    auto result = without_settings(contents, {"tailcat_remote_play", "tailcat_derp_map"});
     result += settings.enabled ? "tailcat_remote_play = enabled\n" : "tailcat_remote_play = disabled\n";
     if (!settings.derp_map.empty()) {
       result += "tailcat_derp_map = " + settings.derp_map + '\n';
     }
     return result;
+  }
+
+  std::vector<std::string> decode_file_transfer_paths(std::string_view encoded) {
+    const auto parsed = nlohmann::json::parse(encoded, nullptr, false);
+    if (!parsed.is_array() || !std::ranges::all_of(parsed, [](const auto &path) {
+          return path.is_string();
+        })) {
+      return {};
+    }
+    return parsed.get<std::vector<std::string>>();
+  }
+
+  std::string update_file_transfer_settings(std::string_view contents, const file_transfer_settings_t &settings) {
+    auto result = without_settings(contents, {"file_transfer_enabled", "file_transfer_paths"});
+    result += settings.enabled ? "file_transfer_enabled = enabled\n" : "file_transfer_enabled = disabled\n";
+    result += "file_transfer_paths = [";
+    for (std::size_t i = 0; i < settings.paths.size(); ++i) {
+      if (i != 0) {
+        result += ',';
+      }
+      // Escape characters interpreted by Sunshine's configuration parser before JSON decoding.
+      for (const char ch : nlohmann::json(settings.paths[i]).dump()) {
+        switch (ch) {
+          case '#':
+            result += "\\u0023";
+            break;
+          case '[':
+            result += "\\u005b";
+            break;
+          case ']':
+            result += "\\u005d";
+            break;
+          default:
+            result += ch;
+        }
+      }
+    }
+    return result + "]\n";
   }
 
   /**
@@ -1363,6 +1414,16 @@ namespace config {
     return result;
   }
 
+  file_transfer_settings_t read_file_transfer_settings(std::string_view contents) {
+    auto vars = parse_config(contents);
+    file_transfer_settings_t result {sunshine_t {}.file_transfer_enabled, {}};
+    std::string paths;
+    bool_f(vars, "file_transfer_enabled", result.enabled);
+    string_f(vars, "file_transfer_paths", paths);
+    result.paths = decode_file_transfer_paths(paths);
+    return result;
+  }
+
   /**
    * @brief Consume a floating-point setting from the parsed configuration map.
    *
@@ -1605,7 +1666,8 @@ namespace config {
    */
   void log_config_settings(const std::unordered_map<std::string, std::string> &vars, bool save) {
     for (auto &[name, val] : vars) {
-      bool is_redacted = std::ranges::find(config::redacted_config, name) != config::redacted_config.end();
+      bool is_redacted = name == "tailcat_derp_map" || name == "file_transfer_paths" ||
+                         std::ranges::find(config::redacted_config, name) != config::redacted_config.end();
 
       BOOST_LOG(info) << "config: '"sv << name << "' = "sv << (is_redacted ? "[redacted]" : val);
 
@@ -1882,6 +1944,8 @@ namespace config {
     string_f(vars, "bind_address", sunshine.bind_address);
     bool_f(vars, "tailcat_remote_play", sunshine.tailcat_remote_play);
     string_f(vars, "tailcat_derp_map", sunshine.tailcat_derp_map);
+    bool_f(vars, "file_transfer_enabled", sunshine.file_transfer_enabled);
+    string_f(vars, "file_transfer_paths", sunshine.file_transfer_paths);
 
     bool upnp = false;
     bool_f(vars, "upnp"s, upnp);

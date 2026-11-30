@@ -384,11 +384,44 @@ namespace config {
     /** @brief Enable Tailcat remote play and its WAN policy by default on Windows. */
 #ifdef _WIN32
     bool tailcat_remote_play = true;
+    bool file_transfer_enabled {true};  ///< Allow the owner of an active stream to transfer files.
 #else
     bool tailcat_remote_play = false;
+    bool file_transfer_enabled {false};  ///< File transfer is available on Windows.
 #endif
     std::string tailcat_derp_map;  ///< Optional URL of the remote play DERP map.
+    std::string file_transfer_paths {"[]"};  ///< JSON array with the receive path first and shortcuts after it.
   };
+
+  /**
+   * @brief Persisted fields on the dedicated File Transfer settings page.
+   */
+  struct file_transfer_settings_t {
+    bool enabled;  ///< Whether file transfer is enabled.
+    std::vector<std::string> paths;  ///< Receiving path followed by optional download shortcuts.
+  };
+
+  /**
+   * @brief Decode the legacy file transfer path array.
+   * @param encoded JSON array from the configuration file.
+   * @return A list of paths, or an empty list for a missing or malformed value.
+   */
+  std::vector<std::string> decode_file_transfer_paths(std::string_view encoded);
+
+  /**
+   * @brief Read saved file transfer settings using the same defaults as startup.
+   * @param contents Raw configuration text.
+   * @return Saved transfer settings.
+   */
+  file_transfer_settings_t read_file_transfer_settings(std::string_view contents);
+
+  /**
+   * @brief Replace only the file transfer options in the configuration.
+   * @param contents Raw configuration text.
+   * @param settings Options to persist.
+   * @return Updated configuration text.
+   */
+  std::string update_file_transfer_settings(std::string_view contents, const file_transfer_settings_t &settings);
 
   extern video_t video;
   extern audio_t audio;
