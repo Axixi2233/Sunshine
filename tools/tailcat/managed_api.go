@@ -13,9 +13,12 @@ import "C"
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"sync"
 	"unsafe"
+
+	qrcode "github.com/skip2/go-qrcode"
 )
 
 var sunshineDiagnostics struct {
@@ -60,6 +63,7 @@ func tc_manage_sunshine(input *C.char) *C.char {
 		remoteConfig
 		Action string `json:"action"`
 		Peer   string `json:"peer"`
+		Text   string `json:"text"`
 	}
 	output := map[string]any{"status": false, "error": "unavailable"}
 	if json.Unmarshal([]byte(C.GoString(input)), &request) != nil {
@@ -70,6 +74,16 @@ func tc_manage_sunshine(input *C.char) *C.char {
 			return encodeAdmin(map[string]any{"status": false, "error": problem})
 		}
 		return encodeAdmin(map[string]bool{"status": true})
+	}
+	if request.Action == "encode_qr" {
+		if len(request.Text) == 0 || len(request.Text) > 512 {
+			return encodeAdmin(output)
+		}
+		png, err := qrcode.Encode(request.Text, qrcode.Medium, 512)
+		if err != nil {
+			return encodeAdmin(output)
+		}
+		return encodeAdmin(map[string]any{"status": true, "qr": base64.StdEncoding.EncodeToString(png)})
 	}
 
 	managedBridge.Lock()

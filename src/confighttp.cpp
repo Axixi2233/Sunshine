@@ -9,6 +9,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -46,6 +47,7 @@
 #include "platform/mic_uplink.h"
 #include "process.h"
 #include "remote_play.h"
+#include "qr_pairing.h"
 #include "remote_play_settings.h"
 #include "rtsp.h"
 #include "usbip.h"
@@ -1806,6 +1808,141 @@ namespace confighttp {
     }
   }
 
+#ifdef _WIN32
+  static qr_pairing::invitation local_pairing_invite;  ///< The current code displayed in the administrator's pairing page.
+
+  /**
+   * @brief Reply to a QR pairing request without caching the invitation or its result.
+   * @param response HTTPS response.
+   * @param body Pairing protocol result.
+   * @param code HTTP status.
+   */
+  static void qr_pairing_reply(const resp_https_t &response, const nlohmann::json &body,
+                               SimpleWeb::StatusCode code = SimpleWeb::StatusCode::success_ok) {
+    response->write(code, body.dump(), {{"Content-Type", "application/json"}, {"Cache-Control", "no-store"}});
+  }
+
+  /**
+   * @brief Get the numeric local addresses on which a phone can redeem an invitation.
+   * @param request Administrator's HTTPS request.
+   * @return Available addresses, preferring the administrator's current LAN route.
+   */
+  static std::vector<std::string> pairing_addresses(const req_https_t &request) {
+    if (http::origin_web_ui_allowed < net::LAN) {
+      return {};
+    }
+    const auto family = net::get_effective_address_family(net::af_from_enum_string(config::sunshine.address_family));
+    const auto bound = boost::asio::ip::make_address(net::get_bind_address(family));
+    auto candidates = platf::local_adapter_addresses();
+    candidates.insert(candidates.begin(), net::addr_to_normalized_string(request->local_endpoint().address()));
+    std::vector<std::string> result;
+    for (const auto &candidate : candidates) {
+      boost::system::error_code error;
+      const auto address = boost::asio::ip::make_address(candidate, error);
+      if (error || net::from_address(candidate) != net::LAN ||
+          (family == net::IPV4 && !address.is_v4()) ||
+          (address.is_v6() && address.to_v6().is_link_local()) ||
+          (!bound.is_unspecified() && address != bound) ||
+          std::ranges::find(result, candidate) != result.end()) {
+        continue;
+      }
+      result.push_back(candidate);
+    }
+    return result;
+  }
+
+  /**
+   * @brief List possible local addresses for the authenticated pairing page.
+   * @param response HTTPS response.
+   * @param request Authenticated administrator request.
+   */
+  static void getPairingQrAddresses(const resp_https_t &response, const req_https_t &request) {
+    if (authenticate(response, request)) {
+      qr_pairing_reply(response, {{"addresses", pairing_addresses(request)}});
+    }
+  }
+
+  /**
+   * @brief Generate a new QR invitation from the authenticated administrator's pairing page.
+   * @param response HTTPS response.
+   * @param request Authenticated, CSRF-checked request selecting a host address.
+   */
+  static void createPairingQr(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request) || !check_content_type(response, request, "application/json") ||
+        !validate_csrf_token(response, request, get_client_id(request))) {
+      return;
+    }
+    const auto body = request->content.size() <= 512 ? nlohmann::json::parse(request->content.string(), nullptr, false) : nlohmann::json {};
+    const auto host = body.is_object() && body.contains("host") && body["host"].is_string() ? body["host"].get<std::string>() : std::string {};
+    const auto addresses = pairing_addresses(request);
+    if (std::ranges::find(addresses, host) == addresses.end()) {
+      return qr_pairing_reply(response, {{"status", false}, {"error", "no_address"}});
+    }
+    auto certificate = crypto::x509(file_handler::read_file(config::nvhttp.cert.c_str()));
+    std::array<unsigned char, SHA256_DIGEST_LENGTH> fingerprint {};
+    std::array<unsigned char, 32> random {};
+    unsigned int length = 0;
+    if (!certificate || X509_digest(certificate.get(), EVP_sha256(), fingerprint.data(), &length) != 1 ||
+        length != fingerprint.size() || RAND_bytes(random.data(), static_cast<int>(random.size())) != 1) {
+      return qr_pairing_reply(response, {{"status", false}, {"error", "unavailable"}});
+    }
+    auto token = util::hex_vec(random);
+    const nlohmann::json invitation {
+      {"host", host}, {"port", config::sunshine.port}, {"fingerprint", util::hex_vec(fingerprint, true)}, {"token", token}
+    };
+    auto result = remote_play::call_runtime({{"action", "encode_qr"}, {"text", "scpair1:" + invitation.dump()}});
+    if (result.is_object() && result.contains("qr") && result["qr"].is_string() && !result["qr"].get_ref<const std::string &>().empty()) {
+      local_pairing_invite.issue(std::move(token));
+      result["expires_in"] = std::chrono::duration_cast<std::chrono::seconds>(qr_pairing::lifetime).count();
+      result["machine"] = config::nvhttp.sunshine_name;
+    }
+    qr_pairing_reply(response, result);
+  }
+
+  /**
+   * @brief Redeem one local invitation over TLS after validating possession of the client's private key.
+   * @param response HTTPS response.
+   * @param request LAN pairing request with the invitation and signed proof.
+   */
+  static void redeemPairingQr(const resp_https_t &response, const req_https_t &request) {
+    using status = SimpleWeb::StatusCode;
+    const auto source = net::from_address(net::addr_to_normalized_string(request->remote_endpoint().address()));
+    if (source > net::LAN || source > http::origin_web_ui_allowed) {
+      return qr_pairing_reply(response, {{"status", false}, {"error", "local_only"}}, status::client_error_forbidden);
+    }
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    const auto body = request->content.size() <= 8192 ? nlohmann::json::parse(request->content.string(), nullptr, false) : nlohmann::json {};
+    if (!body.is_object() || body.size() != 4 ||
+        !std::ranges::all_of(std::array {"token", "certificate", "proof", "name"}, [&](const char *key) {
+          return body.contains(key) && body[key].is_string();
+        })) {
+      return qr_pairing_reply(response, {{"status", false}, {"error", "invalid_request"}}, status::client_error_bad_request);
+    }
+    const auto &token = body["token"].get_ref<const std::string &>();
+    const auto &pem = body["certificate"].get_ref<const std::string &>();
+    const auto &proof = body["proof"].get_ref<const std::string &>();
+    const auto &name = body["name"].get_ref<const std::string &>();
+    if (token.size() != 64 || pem.size() > 4096 || proof.empty() || proof.size() > 1024 || proof.size() % 2 != 0 ||
+        name.empty() || name.size() > 128 || std::ranges::any_of(name, [](unsigned char ch) { return ch < 32; }) ||
+        !std::ranges::all_of(proof, [](unsigned char ch) { return std::isxdigit(ch); })) {
+      return qr_pairing_reply(response, {{"status", false}, {"error", "invalid_request"}}, status::client_error_bad_request);
+    }
+    bool verified = false;
+    const bool paired = local_pairing_invite.redeem(token, [&] {
+      auto cert = crypto::x509(pem);
+      verified = cert && crypto::verify256(cert, "StarCore QR pairing v1\n" + token, util::from_hex_vec(proof, true));
+      return verified && nvhttp::register_qr_client(name, std::move(cert));
+    });
+    BOOST_LOG(info) << "[QR_PAIRING] result="sv << (paired ? "ok" : "rejected");
+    if (!paired) {
+      return qr_pairing_reply(response, {{"status", false}, {"error", verified ? "registration_failed" : "invalid_invite"}}, status::client_error_forbidden);
+    }
+    qr_pairing_reply(response, {{"status", true}});
+  }
+#endif
+
   /**
    * @brief Reset the display device persistence.
    * @param response The HTTP response object.
@@ -2377,6 +2514,11 @@ namespace confighttp {
     server.resource["^/api/csrf-token$"]["GET"] = getCSRFToken;
     server.resource["^/api/password$"]["POST"] = savePassword;
     server.resource["^/api/pin$"]["POST"] = savePin;
+#ifdef _WIN32
+    server.resource["^/api/pairing/qr/addresses$"]["GET"] = getPairingQrAddresses;
+    server.resource["^/api/pairing/qr$"]["POST"] = createPairingQr;
+    server.resource["^/api/pairing/qr/redeem$"]["POST"] = redeemPairingQr;
+#endif
     server.resource["^/api/logs$"]["GET"] = getLogs;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
     server.resource["^/api/restart$"]["POST"] = restart;

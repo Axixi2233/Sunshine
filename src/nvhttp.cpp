@@ -8,6 +8,7 @@
 // standard includes
 #include <charconv>
 #include <filesystem>
+#include <fstream>
 #include <format>
 #include <string>
 #include <utility>
@@ -228,6 +229,7 @@ namespace nvhttp {
   // uniqueID, session
   std::unordered_map<std::string, pair_session_t> map_id_sess;  ///< Pairing sessions keyed by temporary unique ID.
   client_t client_root;  ///< In-memory representation of the paired-client database.
+  std::recursive_mutex client_registry_mutex;  ///< Protects the paired devices and their GameStream TLS certificates.
   std::atomic<uint32_t> session_id_counter;  ///< Monotonic counter used to allocate GameStream session IDs.
 
   // Set by TLS verify callback, read by launch/resume handler (single-threaded HTTPS server)
@@ -283,9 +285,10 @@ namespace nvhttp {
   }
 
   /**
-   * @brief Persist the current state to its backing store.
+   * @brief Persist the current state to its backing store while holding the registry lock.
+   * @return True when the replacement file was written successfully.
    */
-  void save_state() {
+  bool save_state() {
     const std::lock_guard lock(http::state_file_mutex);
     pt::ptree root;
 
@@ -294,7 +297,7 @@ namespace nvhttp {
         pt::read_json(config::nvhttp.file_state, root);
       } catch (std::exception &e) {
         BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
-        return;
+        return false;
       }
     }
 
@@ -315,11 +318,26 @@ namespace nvhttp {
     }
     root.add_child("root.named_devices"s, named_cert_nodes);
 
+    const fs::path output(config::nvhttp.file_state);
+    auto temporary = output;
+    temporary += ".pairing.tmp";
+    auto cleanup = util::fail_guard([&] {
+      std::error_code ignored;
+      fs::remove(temporary, ignored);
+    });
     try {
-      pt::write_json(config::nvhttp.file_state, root);
+      std::ofstream file(temporary, std::ios::binary);
+      pt::write_json(file, root);
+      file.close();
+      if (!file) {
+        return false;
+      }
+      std::error_code error;
+      fs::rename(temporary, output, error);
+      return !error;
     } catch (std::exception &e) {
       BOOST_LOG(error) << "Couldn't write "sv << config::nvhttp.file_state << ": "sv << e.what();
-      return;
+      return false;
     }
   }
 
@@ -327,6 +345,7 @@ namespace nvhttp {
    * @brief Load state from its backing store.
    */
   void load_state() {
+    const std::lock_guard registry_lock(client_registry_mutex);
     const std::lock_guard lock(http::state_file_mutex);
     if (!fs::exists(config::nvhttp.file_state)) {
       BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
@@ -399,6 +418,7 @@ namespace nvhttp {
    * @param cert Certificate data or object used by the operation.
    */
   void add_authorized_client(const std::string &name, std::string &&cert) {
+    const std::lock_guard lock(client_registry_mutex);
     auto certificate = crypto::x509(cert);
     if (!certificate) {
       return;
@@ -418,6 +438,25 @@ namespace nvhttp {
     if (!config::sunshine.flags[config::flag::FRESH_STATE]) {
       save_state();
     }
+  }
+
+  bool register_qr_client(const std::string &name, crypto::x509_t certificate) {
+    const std::lock_guard lock(client_registry_mutex);
+    if (config::sunshine.flags[config::flag::FRESH_STATE]) {
+      return false;
+    }
+    const auto pem = crypto::pem(certificate);
+    const auto existing = std::ranges::find(client_root.named_devices, pem, &named_cert_t::cert);
+    if (existing != client_root.named_devices.end()) {
+      return existing->enabled;
+    }
+    client_root.named_devices.push_back({name, uuid_util::uuid_t::generate().string(), pem});
+    if (!save_state()) {
+      client_root.named_devices.pop_back();
+      return false;
+    }
+    cert_chain.add(std::move(certificate));
+    return true;
   }
 
 #ifdef SUNSHINE_TESTS
@@ -1073,6 +1112,7 @@ namespace nvhttp {
   }
 
   nlohmann::json get_all_clients() {
+    const std::lock_guard lock(client_registry_mutex);
     nlohmann::json named_cert_nodes = nlohmann::json::array();
     client_t &client = client_root;
     for (auto &named_cert : client.named_devices) {
@@ -1853,6 +1893,7 @@ namespace nvhttp {
       }
 
       int verified = 0;
+      const std::lock_guard lock(client_registry_mutex);
 
       auto fg = util::fail_guard([&]() {
         char subject_name[256];
@@ -2005,6 +2046,7 @@ namespace nvhttp {
   }
 
   void erase_all_clients() {
+    const std::lock_guard lock(client_registry_mutex);
     client_t client;
     client_root = client;
     cert_chain.clear();
@@ -2012,6 +2054,7 @@ namespace nvhttp {
   }
 
   bool unpair_client(const std::string_view uuid) {
+    const std::lock_guard lock(client_registry_mutex);
     bool removed = false;
     client_t &client = client_root;
     for (auto it = client.named_devices.begin(); it != client.named_devices.end();) {
@@ -2029,6 +2072,7 @@ namespace nvhttp {
   }
 
   bool set_client_enabled(const std::string_view uuid, bool enabled) {
+    const std::lock_guard lock(client_registry_mutex);
     client_t &client = client_root;
     for (auto &named_cert : client.named_devices) {
       if (named_cert.uuid == uuid) {
@@ -2044,6 +2088,7 @@ namespace nvhttp {
    * @brief Get cert by UUID.
    */
   std::string get_cert_by_uuid(const std::string_view uuid) {
+    const std::lock_guard lock(client_registry_mutex);
     for (const auto &named_cert : client_root.named_devices) {
       if (named_cert.uuid == uuid) {
         return named_cert.cert;
@@ -2056,6 +2101,7 @@ namespace nvhttp {
    * @brief Check whether a paired client certificate is allowed to connect.
    */
   bool is_client_enabled(const std::string_view cert_pem) {
+    const std::lock_guard lock(client_registry_mutex);
     const client_t &client = client_root;
     for (const auto &named_cert : client.named_devices) {
       if (named_cert.cert == cert_pem) {

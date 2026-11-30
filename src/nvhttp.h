@@ -61,6 +61,14 @@ namespace nvhttp {
   void setup(const std::string &pkey, const std::string &cert);
 
   /**
+   * @brief Persist a QR-authorized certificate and make it available to GameStream TLS.
+   * @param name Client's display name for device management.
+   * @param certificate Client certificate whose private key ownership has been verified.
+   * @return True when the authorized device can connect.
+   */
+  bool register_qr_client(const std::string &name, crypto::x509_t certificate);
+
+  /**
    * @brief Simple-Web-Server HTTPS backend configured for Sunshine certificate handling.
    */
   class SunshineHTTPS: public SimpleWeb::HTTPS {

@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // platform includes
 #include <Windows.h>
@@ -22,6 +23,12 @@ namespace platf {
    * @throws std::system_error If no desktop token is available or impersonation fails.
    */
   void with_desktop_user(const std::function<void()> &callback);
+
+  /**
+   * @brief Return unicast addresses on active Windows adapters for local pairing.
+   * @return Numeric IPv4 and IPv6 addresses.
+   */
+  std::vector<std::string> local_adapter_addresses();
 
   /**
    * @brief Format a Windows status code as a UTF-8 system message.

@@ -45,6 +45,19 @@ test('file transfer refers to the supported clients in both languages', () => {
   }
 });
 
+test('PIN pairing places the localized QR card after the manual form', () => {
+  const web = new URL('../src_assets/common/assets/web/', import.meta.url);
+  const page = readFileSync(new URL('pin.html', web), 'utf8');
+  const en = JSON.parse(readFileSync(new URL('public/assets/locale/en.json', web), 'utf8')).pin;
+  const zh = JSON.parse(readFileSync(new URL('public/assets/locale/zh.json', web), 'utf8')).pin;
+
+  assert.match(page, /id="form"[\s\S]*?id="pin-input"[\s\S]*?<\/form>\s*<section v-if="qrAvailable"/);
+  for (const key of Object.keys(en).filter(key => key.startsWith('qr_'))) {
+    assert.match(zh[key], /[\u3400-\u9fff]/, key);
+  }
+  assert.match(zh.qr_expires_in, /\{seconds\}/);
+});
+
 test('product name replaces both original and fork names in translated text', () => {
   assert.equal(productName, 'StarCore星核');
   assert.equal(brandText('你好，Sunshine·阿西西！'), '你好，StarCore星核！');
@@ -76,5 +89,7 @@ test('release version and visible Windows identity are updated without renaming 
   const cmake = readFileSync(new URL('../CMakeLists.txt', import.meta.url), 'utf8');
   const resource = readFileSync(new URL('../src/platform/windows/windows.rc', import.meta.url), 'utf8');
   assert.match(cmake, /project\(Sunshine VERSION 1\.2\.0/);
-  assert.match(resource, /VALUE "ProductName",\s+L"StarCore星核"/);
+  assert.match(resource, /^#define STARCORE_DISPLAY_NAME L"StarCore\\x661F\\x6838"$/m);
+  assert.match(resource, /VALUE "FileDescription",\s+STARCORE_DISPLAY_NAME/);
+  assert.match(resource, /VALUE "ProductName",\s+STARCORE_DISPLAY_NAME/);
 });

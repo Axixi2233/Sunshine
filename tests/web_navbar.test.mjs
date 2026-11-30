@@ -1,7 +1,15 @@
-/** @file Navigation highlighting regression tests for local pages and external app links. */
+/** @file Navigation branding and link highlighting regression tests. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { isCurrentNavigationLink } from '../src_assets/common/assets/web/navigation.js';
+
+test('renders the navbar brand icon in a 26 pixel square', () => {
+  const navbar = readFileSync(new URL('../src_assets/common/assets/web/Navbar.vue', import.meta.url), 'utf8');
+  const brand = navbar.match(/<a class="navbar-brand[^"]*"[^>]*>([\s\S]*?)<\/a>/)?.[1];
+  assert.ok(brand, 'Navbar brand link is missing');
+  assert.match(brand, /<img [^>]*\bwidth="26" height="26"/);
+});
 
 test('highlights the current local page including its trailing-slash form', () => {
   assert.equal(isCurrentNavigationLink('./config', 'https://localhost:47990/config'), true);

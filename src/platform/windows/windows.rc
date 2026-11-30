@@ -3,10 +3,12 @@
  * @brief Windows resource file.
  */
 #include "winver.h"
-#pragma code_page(65001)
 
 #define STRINGIFY(x) #x
 #define TOSTRING(x) STRINGIFY(x)
+
+/** @brief Windows-facing product name. Unicode escapes keep the Chinese suffix independent of the resource compiler's input code page. */
+#define STARCORE_DISPLAY_NAME L"StarCore\x661F\x6838"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION     PROJECT_VERSION_MAJOR,PROJECT_VERSION_MINOR,RC_VERSION_BUILD,RC_VERSION_REVISION
@@ -20,10 +22,10 @@ BEGIN
         BLOCK "040904E4"
         BEGIN
             VALUE "CompanyName",      TOSTRING(PROJECT_VENDOR)
-            VALUE "FileDescription",  L"StarCore星核"
+            VALUE "FileDescription",  STARCORE_DISPLAY_NAME
             VALUE "FileVersion",      TOSTRING(PROJECT_VERSION)
             VALUE "InternalName",     TOSTRING(PROJECT_NAME)
-            VALUE "ProductName",      L"StarCore星核"
+            VALUE "ProductName",      STARCORE_DISPLAY_NAME
             VALUE "ProductVersion",   TOSTRING(PROJECT_VERSION)
             VALUE "LegalCopyright",   "https://raw.githubusercontent.com/LizardByte/Sunshine/master/LICENSE"
         END
