@@ -447,7 +447,7 @@ if ($Action -eq "install") {
         -Color "Yellow"
     Write-Information ""
 
-    $totalSteps = 8
+    $totalSteps = 7
     $currentStep = 0
 
     # Reset permissions on the install directory
@@ -578,8 +578,14 @@ if ($Action -eq "install") {
         -Status "Installing service" `
         -PercentComplete (($currentStep / $totalSteps) * 100)
     $installServiceScript = Join-Path $RootDir "scripts\install-service.bat"
+    $serviceArguments = if (Test-Path -LiteralPath (Join-Path $RootDir "scripts\autostart-service.bat") -PathType Leaf) {
+        "--autostart"
+    } else {
+        ""
+    }
     Invoke-ScriptIfExist `
         -ScriptPath $installServiceScript `
+        -Arguments $serviceArguments `
         -Description "Installing Windows Service" `
         -Emoji "⚡"
     Write-Information ""
@@ -595,19 +601,6 @@ if ($Action -eq "install") {
         -ScriptPath $installVirtualDisplayScript `
         -Description "Installing virtual display driver" `
         -Emoji "🖥️"
-    Write-Information ""
-
-    # 6. Configure autostart
-    $currentStep++
-    Write-Progress `
-        -Activity "Installing Sunshine" `
-        -Status "Configuring autostart" `
-        -PercentComplete (($currentStep / $totalSteps) * 100)
-    $autostartScript = Join-Path $RootDir "scripts\autostart-service.bat"
-    Invoke-ScriptIfExist `
-        -ScriptPath $autostartScript `
-        -Description "Configuring autostart" `
-        -Emoji "🚀"
     Write-Information ""
 
     Write-Progress -Activity "Installing Sunshine" -Completed

@@ -3,6 +3,8 @@
  * @brief Definitions for entry handling functions.
  */
 // standard includes
+#include <array>
+#include <cstddef>
 #include <csignal>
 #include <format>
 #include <iostream>
@@ -145,9 +147,10 @@ namespace service_ctrl {
 
       service_handle = OpenServiceA(scm_handle, "SunshineService", service_desired_access);
       if (!service_handle) {
-        auto winerr = GetLastError();
-        BOOST_LOG(error) << "OpenService() failed: "sv << winerr;
-        return;
+        const auto winerr = GetLastError();
+        if (service_desired_access != SERVICE_QUERY_CONFIG || winerr != ERROR_SERVICE_DOES_NOT_EXIST) {
+          BOOST_LOG(error) << "OpenService() failed: "sv << winerr;
+        }
       }
     }
 
@@ -202,10 +205,57 @@ namespace service_ctrl {
       return true;
     }
 
+    /**
+     * @brief Query whether the configured service start type is automatic.
+     * @return True for automatic start, false for manual or disabled, or no value when unavailable.
+     */
+    std::optional<bool> autostart() const {
+      if (!service_handle) {
+        return std::nullopt;
+      }
+
+      // Windows bounds the buffer for QueryServiceConfig at 8 KiB.
+      alignas(QUERY_SERVICE_CONFIGW) std::array<std::byte, 8192> buffer;
+      auto *config = reinterpret_cast<QUERY_SERVICE_CONFIGW *>(buffer.data());
+      DWORD needed = 0;
+      if (!QueryServiceConfigW(service_handle, config, static_cast<DWORD>(buffer.size()), &needed)) {
+        const auto error = GetLastError();
+        BOOST_LOG(warning) << "QueryServiceConfigW() failed: "sv << error;
+        return std::nullopt;
+      }
+      return config->dwStartType == SERVICE_AUTO_START;
+    }
+
+    /**
+     * @brief Update the service start type without stopping or starting it.
+     * @param enabled Whether Windows should start the service at boot.
+     * @return True when the service configuration was updated.
+     */
+    bool set_autostart(bool enabled) const {
+      if (!service_handle) {
+        return false;
+      }
+
+      if (!ChangeServiceConfigW(service_handle, SERVICE_NO_CHANGE, enabled ? SERVICE_AUTO_START : SERVICE_DEMAND_START, SERVICE_NO_CHANGE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr)) {
+        const auto error = GetLastError();
+        BOOST_LOG(warning) << "ChangeServiceConfigW() failed: "sv << error;
+        return false;
+      }
+      return true;
+    }
+
   private:
     SC_HANDLE scm_handle = nullptr;
     SC_HANDLE service_handle = nullptr;
   };
+
+  std::optional<bool> autostart() {
+    return service_controller {SERVICE_QUERY_CONFIG}.autostart();
+  }
+
+  bool set_autostart(bool enabled) {
+    return service_controller {SERVICE_CHANGE_CONFIG}.set_autostart(enabled);
+  }
 
   bool is_service_running() {
     service_controller sc {SERVICE_QUERY_STATUS};

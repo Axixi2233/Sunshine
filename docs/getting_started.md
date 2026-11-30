@@ -376,6 +376,9 @@ brew uninstall sunshine
 To uninstall, find Sunshine in the list <a href="ms-settings:installed-apps">here</a> and select "Uninstall" from the
 overflow menu. Different versions of Windows may provide slightly different steps for uninstall.
 
+In StarCore on Windows, **Start with Windows** in the system tray controls whether the installed service starts
+at boot. The installer option sets the initial value. You can change it later from the tray during a stream.
+
 #### Standalone (lite version)
 
 > [!WARNING]

@@ -88,7 +88,7 @@ test('Windows and web icons share valid multi-resolution ICO data', () => {
 test('release version and visible Windows identity are updated without renaming the executable', () => {
   const cmake = readFileSync(new URL('../CMakeLists.txt', import.meta.url), 'utf8');
   const resource = readFileSync(new URL('../src/platform/windows/windows.rc', import.meta.url), 'utf8');
-  assert.match(cmake, /project\(Sunshine VERSION 1\.2\.0/);
+  assert.match(cmake, /project\(Sunshine VERSION 1\.3\.0/);
   assert.match(resource, /^#define STARCORE_DISPLAY_NAME L"StarCore\\x661F\\x6838"$/m);
   assert.match(resource, /VALUE "FileDescription",\s+STARCORE_DISPLAY_NAME/);
   assert.match(resource, /VALUE "ProductName",\s+STARCORE_DISPLAY_NAME/);

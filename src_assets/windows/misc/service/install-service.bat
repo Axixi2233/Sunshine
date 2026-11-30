@@ -55,10 +55,14 @@ if exist "%SERVICE_CONFIG_FILE%" (
     del "%SERVICE_CONFIG_FILE%"
 )
 
+rem The installer can select automatic startup before StarCore launches.
+if /I "%~1"=="--autostart" set SERVICE_START_TYPE=auto
+
 echo Setting service start type set to: [!SERVICE_START_TYPE!]
 
 rem Run the sc command to create/reconfigure the service
 sc %SC_CMD% %SERVICE_NAME% binPath= "\"%SERVICE_BIN%\"" start= %SERVICE_START_TYPE% DisplayName= "Sunshine Service"
+if errorlevel 1 exit /b %errorlevel%
 
 rem Set the description of the service
 sc description %SERVICE_NAME% "Sunshine is a self-hosted game stream host for Moonlight."

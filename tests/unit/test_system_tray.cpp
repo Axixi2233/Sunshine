@@ -86,12 +86,15 @@ namespace {
   #ifdef _WIN32
     EXPECT_STREQ(tray_data.menu[1].text, chinese ? "打开接收文件夹" : "Open Receiving Folder");
     EXPECT_NE(tray_data.menu[1].cb, nullptr);
-    constexpr int first_separator = 2;
-    EXPECT_STREQ(tray_data.menu[5].text, chinese ? "重置后台账号" : "Reset Web UI Account");
-    EXPECT_NE(tray_data.menu[5].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[6].text, chinese ? "重置显示设备设置" : "Reset Display Device Config");
+    EXPECT_STREQ(tray_data.menu[2].text, chinese ? "开机自启动" : "Start with Windows");
+    EXPECT_EQ(tray_data.menu[2].checkbox, 1);
+    EXPECT_NE(tray_data.menu[2].cb, nullptr);
+    constexpr int first_separator = 3;
+    EXPECT_STREQ(tray_data.menu[6].text, chinese ? "重置后台账号" : "Reset Web UI Account");
     EXPECT_NE(tray_data.menu[6].cb, nullptr);
-    constexpr int restart_index = 7;
+    EXPECT_STREQ(tray_data.menu[7].text, chinese ? "重置显示设备设置" : "Reset Display Device Config");
+    EXPECT_NE(tray_data.menu[7].cb, nullptr);
+    constexpr int restart_index = 8;
   #else
     constexpr int first_separator = 1;
     constexpr int restart_index = 4;
@@ -249,6 +252,17 @@ TEST_F(SystemTrayTest, MenuUsesConfiguredLanguage) {
     verify_menu();
   }
 }
+
+#ifdef _WIN32
+TEST_F(SystemTrayTest, StartupToggleReflectsWindowsServiceAvailabilityAndStartType) {
+  for (const auto enabled : {std::optional {true}, std::optional {false}, std::optional<bool> {}}) {
+    system_tray::reset_tray_data_for_testing(enabled);
+    const auto &item = system_tray::tray_data_for_testing().menu[2];
+    EXPECT_EQ(item.disabled, !enabled.has_value());
+    EXPECT_EQ(item.checked, enabled.value_or(false));
+  }
+}
+#endif
 
   #ifndef _WIN32
 TEST_F(SystemTrayTest, LifecycleMenuAndStateTransitions) {

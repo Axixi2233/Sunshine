@@ -48,6 +48,7 @@
   #include <chrono>
   #include <csignal>
   #include <format>
+  #include <optional>
   #include <stdexcept>
   #include <string>
   #include <system_error>
@@ -78,6 +79,14 @@ using namespace std::literals;
 // system_tray namespace
 namespace system_tray {
   static std::atomic tray_initialized = false;
+
+  #ifdef _WIN32
+  /**
+   * @brief Toggle the installed Windows service's boot startup setting.
+   * @param item The checkable tray menu action.
+   */
+  static void tray_autostart_cb(struct tray_menu *item);
+  #endif
 
   void tray_open_ui_cb([[maybe_unused]] struct tray_menu *item) {
     BOOST_LOG(info) << "Opening UI from system tray"sv;
@@ -229,12 +238,18 @@ namespace system_tray {
   /**
    * @brief Build the persistent tray menu in the configured language.
    * @param chinese Whether to use the Chinese labels.
+   * @param autostart Windows service startup setting, if available.
    * @return Null-terminated tray menu entries in display order.
    */
-  static auto tray_menu_items(bool chinese) {
+  static auto tray_menu_items(bool chinese, [[maybe_unused]] std::optional<bool> autostart = std::nullopt) {
     return std::to_array<struct tray_menu>({{.text = chinese ? "打开 StarCore 星核" : branding::open_label, .cb = tray_open_ui_cb},
   #ifdef _WIN32
                                             {.text = chinese ? "打开接收文件夹" : "Open Receiving Folder", .cb = tray_open_receiving_directory_cb},
+                                            {.text = chinese ? "开机自启动" : "Start with Windows",
+                                             .disabled = !autostart.has_value(),
+                                             .checked = autostart.value_or(false),
+                                             .checkbox = 1,
+                                             .cb = tray_autostart_cb},
   #endif
                                             {.text = "-"},
                                             {.text = chinese ? "支持项目" : "Donate", .cb = tray_credits_cb},
@@ -257,6 +272,25 @@ namespace system_tray {
     .allIconPaths = {TRAY_ICON, TRAY_ICON_LOCKED, TRAY_ICON_PLAYING, TRAY_ICON_PAUSING},
   };
 
+  #ifdef _WIN32
+  static void tray_autostart_cb(struct tray_menu *item) {
+    const bool requested = !item->checked;
+    const auto current = service_ctrl::autostart();
+    if (current && (*current == requested || service_ctrl::set_autostart(requested))) {
+      // Qt has already toggled the action's checkmark. Keep the backing state in sync.
+      item->checked = requested;
+      BOOST_LOG(info) << "Windows startup: "sv << (requested ? "automatic" : "manual");
+      return;
+    }
+
+    item->disabled = !current.has_value();
+    item->checked = current.value_or(false);
+    tray_update(&tray);
+    const bool chinese = config::sunshine.locale == "zh";
+    MessageBoxW(nullptr, chinese ? L"无法更改开机自启动。请确认 StarCore 服务已安装，并使用管理员权限。" : L"Could not change startup. Verify that the StarCore service is installed and use administrator permissions.", chinese ? L"开机自启动" : L"Start with Windows", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+  }
+  #endif
+
   #ifdef SUNSHINE_TESTS
   const struct tray &tray_data_for_testing() {
     return tray;
@@ -266,8 +300,8 @@ namespace system_tray {
     return tray_initialized;
   }
 
-  void reset_tray_data_for_testing() {
-    menu = tray_menu_items(config::sunshine.locale == "zh");
+  void reset_tray_data_for_testing(std::optional<bool> autostart) {
+    menu = tray_menu_items(config::sunshine.locale == "zh", autostart);
     tray.icon = tray.allIconPaths[0];
     tray.tooltip = branding::display_name;
     tray.notification_icon = nullptr;
@@ -408,7 +442,11 @@ namespace system_tray {
     tray.icon = tray.allIconPaths[0];
   #endif
 
+  #ifdef _WIN32
+    menu = tray_menu_items(config::sunshine.locale == "zh", service_ctrl::autostart());
+  #else
     menu = tray_menu_items(config::sunshine.locale == "zh");
+  #endif
     tray_set_log_callback(qt_log_to_boost);
 
     tray_set_app_info(PROJECT_NAME, branding::display_name, PROJECT_FQDN);

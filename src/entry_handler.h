@@ -129,6 +129,19 @@ bool is_gamestream_enabled();
  */
 namespace service_ctrl {
   /**
+   * @brief Read the startup setting for the installed Windows service.
+   * @return True for automatic start, false for manual or disabled, or no value if unavailable.
+   */
+  std::optional<bool> autostart();
+
+  /**
+   * @brief Set the Windows service to automatic or manual start.
+   * @param enabled Whether to start automatically at Windows boot.
+   * @return True if the startup setting was saved.
+   */
+  bool set_autostart(bool enabled);
+
+  /**
    * @brief Check if the service is running.
    * @examples
    * is_service_running();

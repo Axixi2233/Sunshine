@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include <optional>
+
 /**
  * @brief Handles the system tray icon and notification system.
  */
@@ -102,7 +104,8 @@ namespace system_tray {
 
   /**
    * @brief Restore the persistent tray data to its initial state between tests.
+   * @param autostart Simulated Windows service startup setting, if available.
    */
-  void reset_tray_data_for_testing();
+  void reset_tray_data_for_testing(std::optional<bool> autostart = std::nullopt);
 #endif
 }  // namespace system_tray
