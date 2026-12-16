@@ -745,6 +745,9 @@ namespace {
     [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &config) override {
       last = config;
       ++attempts;
+      if (reject_mode_changes && (config.m_resolution || config.m_refresh_rate)) {
+        return ApplyResult::DisplayModePrepFailed;
+      }
       return result;
     }
 
@@ -754,6 +757,7 @@ namespace {
     std::vector<bool> observations {true};  ///< Sequence of layouts seen after applying configuration.
     mutable std::size_t reads {0};  ///< Number of display enumerations.
     ApplyResult result {ApplyResult::Ok};  ///< Result returned from each apply.
+    bool reject_mode_changes {false};  ///< Simulate monitors rejecting unsupported resolutions or refresh rates.
     int attempts {0};  ///< Number of apply calls.
   };
 
@@ -849,6 +853,77 @@ TEST(VirtualDisplaySetup, PreservesManualModeWhenCorrectingHdr) {
   fake->attempts = 0;
   fake->initial = fake->corrected;
   EXPECT_TRUE(display_device::configure_virtual_display(video, session));
+  EXPECT_EQ(fake->attempts, 1);
+}
+
+TEST(VirtualDisplaySetup, FallsBackToMonitorCurrentModeWhenRequestedModeRejected) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<exclusive_settings_manager_t>(persistence)};
+  auto *fake = manager.get();
+  fake->reject_mode_changes = true;
+  fake->corrected.m_resolution = {1920, 1080};
+  fake->corrected.m_refresh_rate = 60.0;
+  fake->corrected.m_hdr_state = hdr_state_e::Enabled;
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  auto video = exclusive_video_config();
+  video.dd.resolution_option = resolution_option_e::automatic;
+  video.dd.refresh_rate_option = refresh_rate_option_e::automatic;
+  video.dd.hdr_option = hdr_option_e::automatic;
+  rtsp_stream::launch_session_t session {};
+  session.enable_sops = true;
+  session.enable_hdr = true;
+  session.width = 2400;
+  session.height = 1080;
+  session.fps = 90;
+
+  EXPECT_TRUE(display_device::configure_virtual_display(video, session));
+  EXPECT_EQ(fake->attempts, 2);
+  EXPECT_EQ(fake->last.m_device_prep, device_prep_t::EnsureOnlyDisplay);
+  EXPECT_FALSE(fake->last.m_resolution.has_value());
+  EXPECT_FALSE(fake->last.m_refresh_rate.has_value());
+  EXPECT_EQ(fake->last.m_hdr_state, hdr_state_e::Enabled);
+
+  // If the fallback attempt itself also fails with DisplayModePrepFailed, abort without looping.
+  fake->attempts = 0;
+  fake->reject_mode_changes = false;
+  fake->result = exclusive_settings_manager_t::ApplyResult::DisplayModePrepFailed;
+  EXPECT_FALSE(display_device::configure_virtual_display(video, session));
+  EXPECT_EQ(fake->attempts, 2);
+}
+
+TEST(DisplayDeviceConfigure, FallsBackToMonitorCurrentModeWhenRequestedModeRejected) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<exclusive_settings_manager_t>(persistence)};
+  auto *fake = manager.get();
+  fake->reject_mode_changes = true;
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  display_device::SingleDisplayConfiguration config {
+    "physical",
+    device_prep_t::EnsurePrimary,
+    display_device::Resolution {2520, 1680},
+    rational_t {60, 1},
+    hdr_state_e::Enabled
+  };
+
+  display_device::configure_display(config);
+  EXPECT_EQ(fake->attempts, 2);
+  EXPECT_EQ(fake->last.m_device_id, "physical");
+  EXPECT_EQ(fake->last.m_device_prep, device_prep_t::EnsurePrimary);
+  EXPECT_FALSE(fake->last.m_resolution.has_value());
+  EXPECT_FALSE(fake->last.m_refresh_rate.has_value());
+  EXPECT_EQ(fake->last.m_hdr_state, hdr_state_e::Enabled);
+
+  // When no mode change was requested, DisplayModePrepFailed should not trigger a duplicate apply.
+  fake->attempts = 0;
+  fake->reject_mode_changes = false;
+  fake->result = exclusive_settings_manager_t::ApplyResult::DisplayModePrepFailed;
+  config.m_resolution.reset();
+  config.m_refresh_rate.reset();
+  display_device::configure_display(config);
   EXPECT_EQ(fake->attempts, 1);
 }
 

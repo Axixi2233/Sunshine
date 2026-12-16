@@ -10,6 +10,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iostream>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -592,6 +593,19 @@ namespace config {
 
   namespace dd {
     /**
+     * @brief Parse the virtual display backend from configuration text.
+     *
+     * @param value Configuration text from the `virtual_display_backend` setting.
+     * @return Parsed backend enum, defaulting to SudoVDA when unknown.
+     */
+    video_t::virtual_display_backend_e virtual_display_backend_from_view(const std::string_view value) {
+      if (value == "external"sv) {
+        return video_t::virtual_display_backend_e::external;
+      }
+      return video_t::virtual_display_backend_e::sudovda;
+    }
+
+    /**
      * @brief Parse display-device preparation mode from configuration text.
      *
      * @param value Configuration text from the display-device preparation setting.
@@ -780,6 +794,8 @@ namespace config {
     {},  // output_name
     false,  // virtual_display_enabled
     1,  // virtual_display_mode
+    video_t::virtual_display_backend_e::sudovda,  // virtual_display_backend
+    {},  // virtual_display_device_id
 
     {
       video_t::dd_t::config_option_e::disabled,  // configuration_option
@@ -1682,6 +1698,50 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    */
+  namespace {
+    std::mutex virtual_display_settings_mutex;
+
+    /**
+     * @brief Parse virtual display settings from a configuration map, defaulting omitted keys.
+     *
+     * @param vars Mutable configuration map; matched keys are consumed.
+     * @return Parsed virtual display settings.
+     */
+    virtual_display_settings_t parse_virtual_display_settings_from_vars(std::unordered_map<std::string, std::string> &vars) {
+      virtual_display_settings_t parsed {};
+      bool_f(vars, "virtual_display_enabled", parsed.enabled);
+      int_between_f(vars, "virtual_display_mode", parsed.mode, {1, 2});
+      generic_f(vars, "virtual_display_backend", parsed.backend, dd::virtual_display_backend_from_view);
+      string_f(vars, "virtual_display_device_id", parsed.device_id);
+      return parsed;
+    }
+  }  // namespace
+
+  void apply_virtual_display_settings(std::unordered_map<std::string, std::string> vars) {
+    const auto parsed {parse_virtual_display_settings_from_vars(vars)};
+    {
+      std::lock_guard lock {virtual_display_settings_mutex};
+      video.virtual_display_enabled = parsed.enabled;
+      video.virtual_display_mode = parsed.mode;
+      video.virtual_display_backend = parsed.backend;
+      video.virtual_display_device_id = parsed.device_id;
+    }
+    BOOST_LOG(info) << "Updated virtual display settings (enabled="sv << (parsed.enabled ? "true"sv : "false"sv)
+                    << ", mode="sv << parsed.mode
+                    << ", backend="sv << (parsed.backend == video_t::virtual_display_backend_e::external ? "external"sv : "sudovda"sv)
+                    << ", device_id="sv << (parsed.device_id.empty() ? "<empty>"sv : std::string_view {parsed.device_id}) << ')';
+  }
+
+  virtual_display_settings_t virtual_display_settings() {
+    std::lock_guard lock {virtual_display_settings_mutex};
+    return {
+      video.virtual_display_enabled,
+      video.virtual_display_mode,
+      video.virtual_display_backend,
+      video.virtual_display_device_id
+    };
+  }
+
   void apply_config(std::unordered_map<std::string, std::string> &&vars) {
     log_config_settings(vars, true);
 
@@ -1780,8 +1840,14 @@ namespace config {
     string_f(vars, "encoder", video.encoder);
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "output_name", video.output_name);
-    bool_f(vars, "virtual_display_enabled", video.virtual_display_enabled);
-    int_between_f(vars, "virtual_display_mode", video.virtual_display_mode, {1, 2});
+    {
+      const auto parsed {parse_virtual_display_settings_from_vars(vars)};
+      std::lock_guard lock {virtual_display_settings_mutex};
+      video.virtual_display_enabled = parsed.enabled;
+      video.virtual_display_mode = parsed.mode;
+      video.virtual_display_backend = parsed.backend;
+      video.virtual_display_device_id = parsed.device_id;
+    }
 
     generic_f(vars, "dd_configuration_option", video.dd.configuration_option, dd::config_option_from_view);
     generic_f(vars, "dd_resolution_option", video.dd.resolution_option, dd::resolution_option_from_view);

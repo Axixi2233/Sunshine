@@ -1517,7 +1517,11 @@ namespace confighttp {
         // we should migrate the config file to straight JSON and get rid of all this nonsense
         config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
       }
-      output_tree["status"] = replace_web_config(config_stream.str());
+      const auto saved = replace_web_config(config_stream.str());
+      if (saved) {
+        config::apply_virtual_display_settings(config::parse_config(config_stream.str()));
+      }
+      output_tree["status"] = saved;
       send_response(response, output_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "SaveConfig: "sv << e.what();
@@ -1823,42 +1827,33 @@ namespace confighttp {
   }
 
   /**
-   * @brief Get the numeric local addresses on which a phone can redeem an invitation.
+   * @brief Get the numeric host addresses on which a client can redeem an invitation.
    * @param request Administrator's HTTPS request.
-   * @return Available addresses, preferring the administrator's current LAN route.
+   * @return Available addresses, preferring the administrator's current route.
    */
   static std::vector<std::string> pairing_addresses(const req_https_t &request) {
-    if (http::origin_web_ui_allowed < net::LAN) {
-      return {};
-    }
     const auto family = net::get_effective_address_family(net::af_from_enum_string(config::sunshine.address_family));
-    const auto bound = boost::asio::ip::make_address(net::get_bind_address(family));
     auto candidates = platf::local_adapter_addresses();
     candidates.insert(candidates.begin(), net::addr_to_normalized_string(request->local_endpoint().address()));
-    std::vector<std::string> result;
-    for (const auto &candidate : candidates) {
-      boost::system::error_code error;
-      const auto address = boost::asio::ip::make_address(candidate, error);
-      if (error || net::from_address(candidate) != net::LAN ||
-          (family == net::IPV4 && !address.is_v4()) ||
-          (address.is_v6() && address.to_v6().is_link_local()) ||
-          (!bound.is_unspecified() && address != bound) ||
-          std::ranges::find(result, candidate) != result.end()) {
-        continue;
+    return qr_pairing::filter_pairing_addresses(
+      candidates,
+      {
+        http::origin_web_ui_allowed,
+        family,
+        net::get_bind_address(family),
       }
-      result.push_back(candidate);
-    }
-    return result;
+    );
   }
 
   /**
-   * @brief List possible local addresses for the authenticated pairing page.
+   * @brief List possible host addresses for the authenticated pairing page.
    * @param response HTTPS response.
    * @param request Authenticated administrator request.
    */
   static void getPairingQrAddresses(const resp_https_t &response, const req_https_t &request) {
     if (authenticate(response, request)) {
-      qr_pairing_reply(response, {{"addresses", pairing_addresses(request)}});
+      const auto family = net::get_effective_address_family(net::af_from_enum_string(config::sunshine.address_family));
+      qr_pairing_reply(response, {{"addresses", pairing_addresses(request)}, {"ipv6_enabled", family == net::BOTH}});
     }
   }
 
@@ -1906,8 +1901,8 @@ namespace confighttp {
    */
   static void redeemPairingQr(const resp_https_t &response, const req_https_t &request) {
     using status = SimpleWeb::StatusCode;
-    const auto source = net::from_address(net::addr_to_normalized_string(request->remote_endpoint().address()));
-    if (source > net::LAN || source > http::origin_web_ui_allowed) {
+    const auto remote_ip = net::addr_to_normalized_string(request->remote_endpoint().address());
+    if (!qr_pairing::is_pairing_source_allowed(remote_ip, http::origin_web_ui_allowed, platf::local_adapter_addresses())) {
       return qr_pairing_reply(response, {{"status", false}, {"error", "local_only"}}, status::client_error_forbidden);
     }
     if (!check_content_type(response, request, "application/json")) {

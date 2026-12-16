@@ -3,7 +3,10 @@
  * @brief Miscellaneous definitions for Windows.
  */
 // standard includes
+#include <algorithm>
+#include <array>
 #include <csignal>
+#include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <iterator>
@@ -208,10 +211,37 @@ namespace platf {
       if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
         continue;
       }
+      std::vector<std::array<unsigned char, 8>> stable_v6_prefixes;
+      std::vector<std::pair<std::array<unsigned char, 8>, std::string>> temp_v6;
+
       for (auto *address = adapter->FirstUnicastAddress; address; address = address->Next) {
+        if (address->DadState != IpDadStatePreferred) {
+          continue;
+        }
         const auto *socket_address = address->Address.lpSockaddr;
-        if (socket_address && (socket_address->sa_family == AF_INET || socket_address->sa_family == AF_INET6)) {
-          addresses.push_back(from_sockaddr(address->Address.lpSockaddr));
+        if (!socket_address) {
+          continue;
+        }
+        if (socket_address->sa_family == AF_INET) {
+          addresses.push_back(from_sockaddr(socket_address));
+        } else if (socket_address->sa_family == AF_INET6) {
+          const auto *sin6 = reinterpret_cast<const sockaddr_in6 *>(socket_address);
+          std::array<unsigned char, 8> prefix {};
+          std::memcpy(prefix.data(), &sin6->sin6_addr, prefix.size());
+          auto formatted = from_sockaddr(socket_address);
+          // Prefer DNS-eligible (stable) IPv6 addresses over daily-rotating temporary privacy addresses.
+          if ((address->Flags & IP_ADAPTER_ADDRESS_DNS_ELIGIBLE) != 0) {
+            stable_v6_prefixes.push_back(prefix);
+            addresses.push_back(std::move(formatted));
+          } else {
+            temp_v6.emplace_back(prefix, std::move(formatted));
+          }
+        }
+      }
+
+      for (auto &[prefix, formatted] : temp_v6) {
+        if (std::ranges::find(stable_v6_prefixes, prefix) == stable_v6_prefixes.end()) {
+          addresses.push_back(std::move(formatted));
         }
       }
     }

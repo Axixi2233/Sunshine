@@ -1021,12 +1021,18 @@ namespace display_device {
     BOOST_LOG(info) << "Scheduling display device configuration:\n"
                     << toJson(config);
 
-    DD_DATA.sm_instance->schedule([config](auto &settings_iface, auto &stop_token) {
+    DD_DATA.sm_instance->schedule([config = config](auto &settings_iface, auto &stop_token) mutable {
       using enum SettingsManagerInterface::ApplyResult;
 
       // We only want to keep retrying in case of a transient errors.
       // In other cases, when we either fail or succeed we just want to stop...
-      const auto result {settings_iface.applySettings(config)};
+      auto result {settings_iface.applySettings(config)};
+      if (result == DisplayModePrepFailed && (config.m_resolution || config.m_refresh_rate)) {
+        BOOST_LOG(warning) << "Display device rejected the requested resolution or refresh rate. Retrying with the monitor's current mode.";
+        config.m_resolution.reset();
+        config.m_refresh_rate.reset();
+        result = settings_iface.applySettings(config);
+      }
       if (result == Ok) {
         BOOST_LOG(info) << "Display device configuration applied successfully.";
       } else if (result == ApiTemporarilyUnavailable) {
@@ -1103,14 +1109,20 @@ namespace display_device {
     if (!expected.m_refresh_rate && session.fps > 0) {
       expected.m_refresh_rate = Rational {static_cast<unsigned>(session.fps), session.fps >= 1000 ? 1000U : 1U};
     }
-    BOOST_LOG(info) << "SudoVDA requested configuration " << toJson(expected);
+    BOOST_LOG(info) << "Virtual display requested configuration " << toJson(expected);
     return DD_DATA.sm_instance->execute([config = *config, expected](auto &settings_iface, auto &stop_token) {
       using enum SettingsManagerInterface::ApplyResult;
       stop_token.requestStop();
       const bool exclusive = config.m_device_prep == Prep::EnsureOnlyDisplay;
       bool corrected {};
+      bool mode_fallback {};
       for (int attempt = 0; attempt < 3; ++attempt) {
-        const auto result {settings_iface.applySettings(corrected ? expected : config)};
+        auto request = corrected ? expected : config;
+        if (mode_fallback) {
+          request.m_resolution.reset();
+          request.m_refresh_rate.reset();
+        }
+        const auto result {settings_iface.applySettings(request)};
         if (result == Ok) {
           const bool initial_ok = !exclusive || is_exclusive_layout(settings_iface.enumAvailableDevices(), config.m_device_id);
           std::this_thread::sleep_for(200ms);
@@ -1122,19 +1134,22 @@ namespace display_device {
           if (target == devices.end() || !target->m_info) {
             continue;
           }
-          BOOST_LOG(info) << "SudoVDA observed display " << toJson(*target);
-          if (!matches_virtual_mode(expected, *target->m_info)) {
+          BOOST_LOG(info) << "Virtual display observed display " << toJson(*target);
+          if (!mode_fallback && !matches_virtual_mode(expected, *target->m_info)) {
             if (!corrected && attempt < 2) {
               corrected = true;
-              BOOST_LOG(warning) << "SudoVDA mode changed during setup. Reapplying requested configuration once.";
+              BOOST_LOG(warning) << "Virtual display mode changed during setup. Reapplying requested configuration once.";
               continue;
             }
-            BOOST_LOG(warning) << "SudoVDA mode still differs from request. Continuing with the available mode.";
+            BOOST_LOG(warning) << "Virtual display mode still differs from request. Continuing with the available mode.";
           }
           if (exclusive) {
             BOOST_LOG(info) << "Verified exclusive virtual display layout for " << config.m_device_id;
           }
           return true;
+        } else if (result == DisplayModePrepFailed && !mode_fallback && (request.m_resolution || request.m_refresh_rate)) {
+          mode_fallback = true;
+          BOOST_LOG(warning) << "Virtual display rejected the requested resolution or refresh rate. Retrying with the monitor's current mode.";
         } else if (result == ApiTemporarilyUnavailable) {
           std::this_thread::sleep_for(200ms);
         } else {

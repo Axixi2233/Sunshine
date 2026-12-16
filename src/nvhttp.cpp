@@ -1254,7 +1254,7 @@ namespace nvhttp {
 
       if (appid > 0 && !proc::proc.prepare_virtual_display(static_cast<int>(appid), launch_session)) {
         tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "Failed to create the required virtual display. Check the virtual display driver and host log.");
+        tree.put("root.<xmlattr>.status_message", "Failed to prepare the required virtual display. Check the virtual display settings, driver, and host log.");
         tree.put("root.gamesession", 0);
         return;
       }
@@ -1384,7 +1384,7 @@ namespace nvhttp {
       if (!proc::proc.prepare_virtual_display(current_appid, launch_session)) {
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "Failed to create the required virtual display. Check the virtual display driver and host log.");
+        tree.put("root.<xmlattr>.status_message", "Failed to prepare the required virtual display. Check the virtual display settings, driver, and host log.");
         return;
       }
 

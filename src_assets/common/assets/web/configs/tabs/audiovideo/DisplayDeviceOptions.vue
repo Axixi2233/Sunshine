@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Trash2 } from '@lucide/vue'
 import PlatformLayout from '../../../PlatformLayout.vue'
 import Checkbox from "../../../Checkbox.vue";
@@ -14,9 +14,17 @@ const REFRESH_RATE_ONLY = "refresh_rate_only"
 const RESOLUTION_ONLY = "resolution_only"
 const MIXED = "mixed"
 
+const isVirtualDisplayConfigured = computed(() =>
+  ['enabled', 'true', true].includes(config.value.virtual_display_enabled) ||
+  config.value.virtual_display_backend === 'external'
+)
+const showModeOptions = computed(() =>
+  config.value.dd_configuration_option !== 'disabled' || isVirtualDisplayConfigured.value
+)
+
 function canBeRemapped() {
   return (config.value.dd_resolution_option === "auto" || config.value.dd_refresh_rate_option === "auto")
-    && config.value.dd_configuration_option !== "disabled";
+    && showModeOptions.value;
 }
 
 function getRemappingType() {
@@ -75,10 +83,13 @@ function addRemappingEntry() {
                   <option value="ensure_primary">{{ $t('config.dd_config_ensure_primary') }}</option>
                   <option value="ensure_only_display">{{ $t('config.dd_config_ensure_only_display') }}</option>
                 </select>
+                <div class="form-text" v-if="config.dd_configuration_option === 'disabled' && isVirtualDisplayConfigured">
+                  {{ $t('config.dd_virtual_display_suboptions_hint') }}
+                </div>
               </div>
 
               <!-- Resolution option -->
-              <div class="mb-3" v-if="config.dd_configuration_option !== 'disabled'">
+              <div class="mb-3" v-if="showModeOptions">
                 <label for="dd_resolution_option" class="form-label">
                   {{ $t('config.dd_resolution_option') }}
                 </label>
@@ -103,7 +114,7 @@ function addRemappingEntry() {
               </div>
 
               <!-- Refresh rate option -->
-              <div class="mb-3" v-if="config.dd_configuration_option !== 'disabled'">
+              <div class="mb-3" v-if="showModeOptions">
                 <label for="dd_refresh_rate_option" class="form-label">
                   {{ $t('config.dd_refresh_rate_option') }}
                 </label>
@@ -124,7 +135,7 @@ function addRemappingEntry() {
               </div>
 
               <!-- HDR option -->
-              <div class="mb-3" v-if="config.dd_configuration_option !== 'disabled'">
+              <div class="mb-3" v-if="showModeOptions">
                 <label for="dd_hdr_option" class="form-label">
                   {{ $t('config.dd_hdr_option') }}
                 </label>

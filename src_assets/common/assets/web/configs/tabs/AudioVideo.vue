@@ -6,6 +6,7 @@ import AdapterNameSelector from './audiovideo/AdapterNameSelector.vue'
 import DisplayOutputSelector from './audiovideo/DisplayOutputSelector.vue'
 import DisplayDeviceOptions from "./audiovideo/DisplayDeviceOptions.vue";
 import DisplayModesSettings from "./audiovideo/DisplayModesSettings.vue";
+import VirtualDisplaySettings from "./audiovideo/VirtualDisplaySettings.vue";
 import Checkbox from "../../Checkbox.vue";
 
 const props = defineProps([
@@ -102,19 +103,10 @@ const config = ref(props.config)
 
     <PlatformLayout :platform="platform">
       <template #windows>
-        <div class="card mb-3"><div class="card-body">
-          <Checkbox id="virtual_display_enabled" locale-prefix="config"
-                    v-model="config.virtual_display_enabled" default="false" />
-          <div class="mt-3">
-            <label for="virtual_display_mode" class="form-label">{{ $t('config.virtual_display_mode') }}</label>
-            <select id="virtual_display_mode" class="form-select" v-model.number="config.virtual_display_mode"
-                    :disabled="!['enabled', 'true', true].includes(config.virtual_display_enabled)">
-              <option :value="1">{{ $t('config.virtual_display_mode_extend') }}</option>
-              <option :value="2">{{ $t('config.virtual_display_mode_exclusive') }}</option>
-            </select>
-            <div class="form-text">{{ $t('config.virtual_display_mode_desc') }}</div>
-          </div>
-        </div></div>
+        <VirtualDisplaySettings
+          :platform="platform"
+          :config="config"
+        />
       </template>
     </PlatformLayout>
 

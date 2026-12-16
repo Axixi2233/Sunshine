@@ -85,6 +85,8 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/mic_uplink.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display_backend.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display_backend.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.h"
         "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda.h"

@@ -1130,6 +1130,20 @@ Exclusive mode rejects the request if Sunshine cannot verify that only the reque
 For troubleshooting, look for `SudoVDA added target`, `SudoVDA temporary activation` and
 `SudoVDA CCD target` in the host log. The last entry lists Windows display paths at timeout.
 
+### virtual_display_backend
+
+Windows only. Default: `sudovda`.
+
+- `sudovda`: Create and remove a dedicated SudoVDA virtual monitor on demand for each streaming session.
+- `external`: Manage an already-installed virtual display (such as Virtual Display Driver / Parsec VDD) or a hardware HDMI/DP dummy plug identified by `virtual_display_device_id`.
+
+### virtual_display_device_id
+
+Windows only. Default: empty.
+
+Stable display device ID (or GDI display name such as `\\.\DISPLAY2`) used when `virtual_display_backend` is set to `external`.
+Inactive displays are supported: Sunshine activates the target display in extended or exclusive mode when the stream starts, applies the requested mode when supported (falling back to the monitor's current mode if unsupported), and restores the previous display topology when the stream ends.
+
 ### dd_configuration_option
 
 <table>

@@ -36,8 +36,11 @@
       <template v-if="qrAddresses.length">
         <label for="qr-host" class="form-label">{{ $t('pin.qr_address') }}</label>
         <select id="qr-host" class="form-select mb-3" v-model="qrAddress" :disabled="qrLoading">
-          <option v-for="address in qrAddresses" :key="address" :value="address">{{ address }}</option>
+          <option v-for="address in qrAddresses" :key="address" :value="address">
+            {{ address.includes(':') ? address + ' (IPv6)' : address }}
+          </option>
         </select>
+        <p v-if="!qrIpv6Enabled" class="form-text mt-n2 mb-3">{{ $t('pin.qr_ipv6_hint') }}</p>
         <button type="button" class="btn btn-primary align-self-start" @click="generateQr" :disabled="qrLoading">
           {{ $t('pin.qr_generate') }}
         </button>
@@ -78,6 +81,7 @@
     data() {
       return {
         qrAvailable: false,
+        qrIpv6Enabled: true,
         qrAddresses: [],
         qrAddress: '',
         qrImage: '',
@@ -96,6 +100,7 @@
         if (Array.isArray(result.addresses)) {
           this.qrAddresses = result.addresses;
           this.qrAddress = result.addresses[0] ?? '';
+          this.qrIpv6Enabled = result.ipv6_enabled !== false;
           this.qrAvailable = true;
         }
       } catch {

@@ -14,6 +14,78 @@ namespace {
   TEST(ConfigDefaults, VirtualDisplayIsOptIn) {
     EXPECT_FALSE(config::video.virtual_display_enabled);
     EXPECT_EQ(config::video.virtual_display_mode, 1);
+    EXPECT_EQ(config::video.virtual_display_backend, config::video_t::virtual_display_backend_e::sudovda);
+    EXPECT_TRUE(config::video.virtual_display_device_id.empty());
+  }
+
+  /** @brief Verify parsing of virtual display backend and external target configuration options. */
+  TEST(ConfigDefaults, ParsesVirtualDisplayBackendSettings) {
+    struct restore_guard_t {
+      config::video_t video {config::video};
+      config::audio_t audio {config::audio};
+      config::stream_t stream {config::stream};
+      config::nvhttp_t nvhttp {config::nvhttp};
+      config::input_t input {config::input};
+      config::sunshine_t sunshine {config::sunshine};
+      decltype(config::modified_config_settings) modified {config::modified_config_settings};
+
+      ~restore_guard_t() {
+        config::video = video;
+        config::audio = audio;
+        config::stream = stream;
+        config::nvhttp = nvhttp;
+        config::input = input;
+        config::sunshine = sunshine;
+        config::modified_config_settings = modified;
+      }
+    } restore;
+
+    config::stream.file_apps = SUNSHINE_SOURCE_DIR "/tests/unit/test_config_defaults.cpp";
+
+    config::apply_config_for_test("virtual_display_backend = external\nvirtual_display_device_id = {ext-vdd-1}\n");
+    EXPECT_EQ(config::video.virtual_display_backend, config::video_t::virtual_display_backend_e::external);
+    EXPECT_EQ(config::video.virtual_display_device_id, "{ext-vdd-1}");
+
+    config::apply_config_for_test("virtual_display_backend = unknown_backend\n");
+    EXPECT_EQ(config::video.virtual_display_backend, config::video_t::virtual_display_backend_e::sudovda);
+
+    config::apply_config_for_test("virtual_display_backend = sudovda\n");
+    EXPECT_EQ(config::video.virtual_display_backend, config::video_t::virtual_display_backend_e::sudovda);
+  }
+
+  /** @brief Verify Web UI saves hot-apply virtual display settings and reset omitted defaults. */
+  TEST(ConfigDefaults, HotAppliesVirtualDisplaySettingsOnSave) {
+    struct restore_guard_t {
+      config::virtual_display_settings_t saved {config::virtual_display_settings()};
+      ~restore_guard_t() {
+        config::video.virtual_display_enabled = saved.enabled;
+        config::video.virtual_display_mode = saved.mode;
+        config::video.virtual_display_backend = saved.backend;
+        config::video.virtual_display_device_id = saved.device_id;
+      }
+    } restore;
+
+    config::apply_virtual_display_settings(config::parse_config(
+      "virtual_display_enabled = enabled\n"
+      "virtual_display_mode = 2\n"
+      "virtual_display_backend = external\n"
+      "virtual_display_device_id = {ext-hot-1}\n"
+    ));
+    auto current {config::virtual_display_settings()};
+    EXPECT_TRUE(current.enabled);
+    EXPECT_EQ(current.mode, 2);
+    EXPECT_EQ(current.backend, config::video_t::virtual_display_backend_e::external);
+    EXPECT_EQ(current.device_id, "{ext-hot-1}");
+
+    // Switching back to defaults omits keys from sunshine.conf; hot-apply must reset them.
+    config::apply_virtual_display_settings(config::parse_config(
+      "virtual_display_device_id = {ext-hot-1}\n"
+    ));
+    current = config::virtual_display_settings();
+    EXPECT_FALSE(current.enabled);
+    EXPECT_EQ(current.mode, 1);
+    EXPECT_EQ(current.backend, config::video_t::virtual_display_backend_e::sudovda);
+    EXPECT_EQ(current.device_id, "{ext-hot-1}");
   }
 
   /** @brief Verify the default remote-play setting on each platform. */

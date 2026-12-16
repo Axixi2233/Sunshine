@@ -123,8 +123,18 @@ namespace config {
     std::string encoder;  ///< Encoder backend name selected by configuration.
     std::string adapter_name;  ///< Display adapter name selected in configuration.
     std::string output_name;  ///< Display output name selected in configuration.
+    /**
+     * @brief Selects which backend provides the Windows virtual display.
+     */
+    enum class virtual_display_backend_e {
+      sudovda,  ///< Create and remove an on-demand SudoVDA virtual display per session.
+      external  ///< Manage an existing virtual display driver or hardware dummy plug.
+    };
+
     bool virtual_display_enabled;  ///< Enable a virtual display when the client has no preference.
     int virtual_display_mode;  ///< Default topology: 1 extends, 2 uses only the virtual display.
+    virtual_display_backend_e virtual_display_backend;  ///< Backend used to provide the virtual display.
+    std::string virtual_display_device_id;  ///< Target display ID or name when using the external virtual display backend.
 
     /**
      * @brief Display-device integration settings.
@@ -453,5 +463,32 @@ namespace config {
    * @param file_content Raw configuration file contents to parse.
    * @return Parsed configuration key-value entries.
    */
+  /**
+   * @brief Thread-safe snapshot of runtime virtual display settings.
+   */
+  struct virtual_display_settings_t {
+    bool enabled {};  ///< Enable a virtual display when the client has no preference.
+    int mode {1};  ///< Default topology: 1 extends, 2 uses only the virtual display.
+    video_t::virtual_display_backend_e backend {video_t::virtual_display_backend_e::sudovda};  ///< Backend used to provide the virtual display.
+    std::string device_id;  ///< Target display ID or name when using the external backend.
+  };
+
+  /**
+   * @brief Hot-apply virtual display settings from parsed configuration entries.
+   *
+   * Omitted keys reset to their defaults so saving defaults from the Web UI takes effect immediately
+   * for the next new streaming session without restarting Sunshine.
+   *
+   * @param vars Parsed configuration key/value map.
+   */
+  void apply_virtual_display_settings(std::unordered_map<std::string, std::string> vars);
+
+  /**
+   * @brief Read a thread-safe snapshot of the active virtual display settings.
+   *
+   * @return Current virtual display settings.
+   */
+  [[nodiscard]] virtual_display_settings_t virtual_display_settings();
+
   std::unordered_map<std::string, std::string> parse_config(const std::string_view &file_content);
 }  // namespace config
