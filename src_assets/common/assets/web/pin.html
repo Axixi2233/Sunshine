@@ -36,10 +36,23 @@
       <template v-if="qrAddresses.length">
         <label for="qr-host" class="form-label">{{ $t('pin.qr_address') }}</label>
         <select id="qr-host" class="form-select mb-3" v-model="qrAddress" :disabled="qrLoading">
-          <option v-for="address in qrAddresses" :key="address" :value="address">
-            {{ address.includes(':') ? address + ' (IPv6)' : address }}
-          </option>
+          <template v-if="qrIpv4Addresses.length && qrIpv6Addresses.length">
+            <optgroup :label="$t('pin.qr_group_ipv4')">
+              <option v-for="address in qrIpv4Addresses" :key="address" :value="address">{{ address }}</option>
+            </optgroup>
+            <optgroup :label="$t('pin.qr_group_ipv6')">
+              <option v-for="address in qrIpv6Addresses" :key="address" :value="address">{{ address }} (IPv6)</option>
+            </optgroup>
+          </template>
+          <template v-else>
+            <option v-for="address in qrAddresses" :key="address" :value="address">
+              {{ address.includes(':') ? address + ' (IPv6)' : address }}
+            </option>
+          </template>
         </select>
+        <div v-if="qrAddress && qrAddress.includes(':')" class="alert alert-warning py-2 px-3 small mb-3" role="note">
+          {{ $t('pin.qr_ipv6_client_notice') }}
+        </div>
         <p v-if="!qrIpv6Enabled" class="form-text mt-n2 mb-3">{{ $t('pin.qr_ipv6_hint') }}</p>
         <button type="button" class="btn btn-primary align-self-start" @click="generateQr" :disabled="qrLoading">
           {{ $t('pin.qr_generate') }}
@@ -92,6 +105,14 @@
         qrMessage: '',
       };
     },
+    computed: {
+      qrIpv4Addresses() {
+        return this.qrAddresses.filter((address) => !address.includes(':'));
+      },
+      qrIpv6Addresses() {
+        return this.qrAddresses.filter((address) => address.includes(':'));
+      },
+    },
     async mounted() {
       try {
         const response = await apiFetch('./api/pairing/qr/addresses', { cache: 'no-store' });
@@ -99,7 +120,7 @@
         const result = await response.json();
         if (Array.isArray(result.addresses)) {
           this.qrAddresses = result.addresses;
-          this.qrAddress = result.addresses[0] ?? '';
+          this.qrAddress = result.addresses.find((address) => !address.includes(':')) ?? result.addresses[0] ?? '';
           this.qrIpv6Enabled = result.ipv6_enabled !== false;
           this.qrAvailable = true;
         }

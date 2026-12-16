@@ -96,7 +96,9 @@ namespace qr_pairing {
       }
     }
 
-    std::vector<std::string> result;
+    std::vector<std::string> ipv4_result;
+    std::vector<std::string> ula_ipv6_result;
+    std::vector<std::string> global_ipv6_result;
     for (const auto &candidate : candidates) {
       boost::system::error_code error;
       const auto parsed = boost::asio::ip::make_address(candidate, error);
@@ -118,17 +120,25 @@ namespace qr_pairing {
         if (scope == net::PC || scope > options.web_ui_allowed) {
           continue;
         }
+        if (std::ranges::find(ipv4_result, text) == ipv4_result.end()) {
+          ipv4_result.push_back(text);
+        }
       } else {
         if (options.address_family == net::IPV4 || !is_usable_ipv6_unicast(normalized.to_v6())) {
           continue;
         }
-      }
-
-      if (std::ranges::find(result, text) == result.end()) {
-        result.push_back(text);
+        auto &bucket = net::from_address(text) == net::LAN ? ula_ipv6_result : global_ipv6_result;
+        if (std::ranges::find(bucket, text) == bucket.end()) {
+          bucket.push_back(text);
+        }
       }
     }
 
+    std::vector<std::string> result;
+    result.reserve(ipv4_result.size() + ula_ipv6_result.size() + global_ipv6_result.size());
+    result.insert(result.end(), std::make_move_iterator(ipv4_result.begin()), std::make_move_iterator(ipv4_result.end()));
+    result.insert(result.end(), std::make_move_iterator(ula_ipv6_result.begin()), std::make_move_iterator(ula_ipv6_result.end()));
+    result.insert(result.end(), std::make_move_iterator(global_ipv6_result.begin()), std::make_move_iterator(global_ipv6_result.end()));
     return result;
   }
 

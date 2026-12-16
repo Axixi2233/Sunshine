@@ -93,12 +93,27 @@ TEST(QrPairing, FiltersIpv4AndIpv6PairingAddresses) {
   const auto bound_v6 = qr_pairing::filter_pairing_addresses(candidates, {net::LAN, net::BOTH, "240e:390:1234:5678::10"});
   EXPECT_EQ(bound_v6, (std::vector<std::string> {"240e:390:1234:5678::10"}));
 
-  // WAN policy also permits public IPv4 addresses when present on an adapter.
+  // WAN policy also permits public IPv4 addresses when present on an adapter, ordered before IPv6.
   const auto dual_wan = qr_pairing::filter_pairing_addresses(candidates, {net::WAN, net::BOTH, "::"});
-  EXPECT_EQ(dual_wan, (std::vector<std::string> {"192.168.31.228", "fd12:3456:789a::1", "240e:390:1234:5678::10", "1.2.3.4"}));
+  EXPECT_EQ(dual_wan, (std::vector<std::string> {"192.168.31.228", "1.2.3.4", "fd12:3456:789a::1", "240e:390:1234:5678::10"}));
 
   // PC-only Web UI disables QR pairing addresses.
   EXPECT_TRUE(qr_pairing::filter_pairing_addresses(candidates, {net::PC, net::BOTH, "::"}).empty());
+
+  // Even when IPv6 appears first in the candidate list, IPv4 stays primary followed by ULA then global IPv6.
+  const std::vector<std::string> ipv6_first {
+    "240e:390:1234:5678::10",
+    "fd12:3456:789a::1",
+    "192.168.31.228",
+    "172.25.48.1",
+  };
+  const auto ordered = qr_pairing::filter_pairing_addresses(ipv6_first, {net::LAN, net::BOTH, "::"});
+  EXPECT_EQ(ordered, (std::vector<std::string> {
+    "192.168.31.228",
+    "172.25.48.1",
+    "fd12:3456:789a::1",
+    "240e:390:1234:5678::10",
+  }));
 }
 
 /** @brief Verify redemption authorization for LAN IPv4, ULA IPv6, same-/64 global IPv6, and WAN policy. */
