@@ -8,6 +8,7 @@
 // standard includes
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <iterator>
 #include <mutex>
@@ -970,7 +971,7 @@ namespace display_device {
     return {};
   }
 
-  bool ensure_device_active(const std::string &device_id) {
+  bool ensure_device_active(const std::string &device_id, bool exclusive) {
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance || device_id.empty()) {
       return false;
@@ -978,7 +979,7 @@ namespace display_device {
 
     const SingleDisplayConfiguration config {
       device_id,
-      SingleDisplayConfiguration::DevicePreparation::EnsureActive,
+      exclusive ? SingleDisplayConfiguration::DevicePreparation::EnsureOnlyDisplay : SingleDisplayConfiguration::DevicePreparation::EnsureActive,
       std::nullopt,
       std::nullopt,
       std::nullopt
@@ -1063,11 +1064,29 @@ namespace display_device {
     return !device_id.empty() && is_exclusive_layout(enumerate_devices(), device_id);
   }
 
-  bool configure_exclusive_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
-    const auto parsed {parse_configuration(video_config, session)};
-    const auto *config {std::get_if<SingleDisplayConfiguration>(&parsed)};
-    if (!config || config->m_device_id.empty() || config->m_device_prep != SingleDisplayConfiguration::DevicePreparation::EnsureOnlyDisplay) {
-      BOOST_LOG(error) << "Invalid exclusive virtual display configuration.";
+  namespace {
+    /** @brief Convert a CCD rational or a decimal refresh rate to Hz for comparison. */
+    double refresh_hz(const FloatingPoint &rate) {
+      if (const auto rational = std::get_if<Rational>(&rate)) {
+        return rational->m_denominator ? static_cast<double>(rational->m_numerator) / rational->m_denominator : 0.0;
+      }
+      return std::get<double>(rate);
+    }
+
+    /** @brief Check the configured fields, allowing NTSC rounding and unsupported HDR. */
+    bool matches_virtual_mode(const SingleDisplayConfiguration &config, const EnumeratedDevice::Info &actual) {
+      return (!config.m_resolution || *config.m_resolution == actual.m_resolution) &&
+             (!config.m_refresh_rate || std::abs(refresh_hz(*config.m_refresh_rate) - refresh_hz(actual.m_refresh_rate)) < 0.5) &&
+             (!config.m_hdr_state || !actual.m_hdr_state || config.m_hdr_state == actual.m_hdr_state);
+    }
+  }  // namespace
+
+  bool configure_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
+    using Prep = SingleDisplayConfiguration::DevicePreparation;
+    auto parsed {parse_configuration(video_config, session)};
+    auto *config {std::get_if<SingleDisplayConfiguration>(&parsed)};
+    if (!config || config->m_device_id.empty() || (config->m_device_prep != Prep::EnsureOnlyDisplay && config->m_device_prep != Prep::EnsureActive)) {
+      BOOST_LOG(error) << "Invalid virtual display configuration.";
       return false;
     }
 
@@ -1076,28 +1095,55 @@ namespace display_device {
       return false;
     }
 
-    return DD_DATA.sm_instance->execute([config](auto &settings_iface, auto &stop_token) {
+    // Apply the parsed settings first. Only repair a lost temporary launch mode after observing drift.
+    auto expected = *config;
+    if (!expected.m_resolution && session.width > 0 && session.height > 0) {
+      expected.m_resolution = Resolution {static_cast<unsigned>(session.width), static_cast<unsigned>(session.height)};
+    }
+    if (!expected.m_refresh_rate && session.fps > 0) {
+      expected.m_refresh_rate = Rational {static_cast<unsigned>(session.fps), session.fps >= 1000 ? 1000U : 1U};
+    }
+    BOOST_LOG(info) << "SudoVDA requested configuration " << toJson(expected);
+    return DD_DATA.sm_instance->execute([config = *config, expected](auto &settings_iface, auto &stop_token) {
       using enum SettingsManagerInterface::ApplyResult;
-      // An exclusive request must be resolved before the stream starts. Never leave an apply retry running in the background.
       stop_token.requestStop();
+      const bool exclusive = config.m_device_prep == Prep::EnsureOnlyDisplay;
+      bool corrected {};
       for (int attempt = 0; attempt < 3; ++attempt) {
-        const auto result {settings_iface.applySettings(*config)};
+        const auto result {settings_iface.applySettings(corrected ? expected : config)};
         if (result == Ok) {
-          const bool exclusive {is_exclusive_layout(settings_iface.enumAvailableDevices(), config->m_device_id)};
+          const bool initial_ok = !exclusive || is_exclusive_layout(settings_iface.enumAvailableDevices(), config.m_device_id);
           std::this_thread::sleep_for(200ms);
-          if (exclusive && is_exclusive_layout(settings_iface.enumAvailableDevices(), config->m_device_id)) {
-            BOOST_LOG(info) << "Verified exclusive virtual display layout for " << config->m_device_id;
-            return true;
+          const auto devices = settings_iface.enumAvailableDevices();
+          if (!initial_ok || (exclusive && !is_exclusive_layout(devices, config.m_device_id))) {
+            continue;
           }
+          const auto target = std::ranges::find(devices, config.m_device_id, &EnumeratedDevice::m_device_id);
+          if (target == devices.end() || !target->m_info) {
+            continue;
+          }
+          BOOST_LOG(info) << "SudoVDA observed display " << toJson(*target);
+          if (!matches_virtual_mode(expected, *target->m_info)) {
+            if (!corrected && attempt < 2) {
+              corrected = true;
+              BOOST_LOG(warning) << "SudoVDA mode changed during setup. Reapplying requested configuration once.";
+              continue;
+            }
+            BOOST_LOG(warning) << "SudoVDA mode still differs from request. Continuing with the available mode.";
+          }
+          if (exclusive) {
+            BOOST_LOG(info) << "Verified exclusive virtual display layout for " << config.m_device_id;
+          }
+          return true;
         } else if (result == ApiTemporarilyUnavailable) {
           std::this_thread::sleep_for(200ms);
         } else {
-          BOOST_LOG(error) << "Failed to apply exclusive virtual display configuration: " << apply_result_name(result);
+          BOOST_LOG(error) << "Failed to apply virtual display configuration: " << apply_result_name(result);
           return false;
         }
       }
 
-      BOOST_LOG(error) << "Exclusive virtual display layout did not settle for " << config->m_device_id;
+      BOOST_LOG(error) << "Virtual display layout did not settle for " << config.m_device_id;
       return false;
     });
   }

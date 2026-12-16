@@ -1164,20 +1164,16 @@ namespace nvhttp {
   /**
    * @brief Configure a first stream's display and verify an exclusive layout before and after encoder probing.
    * @param session Stream resolution, refresh rate and HDR preferences.
-   * @param launching True on a new launch, when legacy extended HDR setup also runs.
    * @return Error message for the client, or an empty string on success.
    */
-  std::string_view prepare_stream_display(const std::shared_ptr<rtsp_stream::launch_session_t> &session, bool launching) {
+  std::string_view prepare_stream_display(const std::shared_ptr<rtsp_stream::launch_session_t> &session) {
     const bool exclusive {proc::proc.virtual_display_active() && config::video.dd.configuration_option == config::video_t::dd_t::config_option_e::ensure_only_display};
-    if (exclusive) {
-      if (!display_device::configure_exclusive_display(config::video, *session)) {
+    if (proc::proc.virtual_display_active()) {
+      if (!display_device::configure_virtual_display(config::video, *session) && exclusive) {
         return "Windows could not activate only the virtual display."sv;
       }
     } else {
       display_device::configure_display(config::video, *session);
-      if (launching && proc::proc.virtual_display_active()) {
-        proc::proc.sync_virtual_display_hdr(session);
-      }
     }
 
     // Probe again because the topology can change the active capture GPU.
@@ -1263,7 +1259,7 @@ namespace nvhttp {
         return;
       }
 
-      if (const auto error = prepare_stream_display(launch_session, true); !error.empty()) {
+      if (const auto error = prepare_stream_display(launch_session); !error.empty()) {
         tree.put("root.<xmlattr>.status_code", 503);
         tree.put("root.<xmlattr>.status_message", std::string {error});
         tree.put("root.gamesession", 0);
@@ -1392,7 +1388,7 @@ namespace nvhttp {
         return;
       }
 
-      if (const auto error = prepare_stream_display(launch_session, false); !error.empty()) {
+      if (const auto error = prepare_stream_display(launch_session); !error.empty()) {
         if (proc::proc.virtual_display_active()) {
           proc::proc.release_virtual_display();
         }

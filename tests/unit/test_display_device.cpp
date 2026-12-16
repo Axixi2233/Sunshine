@@ -733,7 +733,7 @@ namespace {
     [[nodiscard]] display_device::EnumeratedDeviceList enumAvailableDevices() const override {
       const bool exclusive {observations[std::min(reads++, observations.size() - 1)]};
       return {
-        {.m_device_id = "virtual", .m_info = display_device::EnumeratedDevice::Info {}},
+        {.m_device_id = "virtual", .m_info = attempts > 1 ? corrected : initial},
         {.m_device_id = "physical", .m_info = exclusive ? std::nullopt : std::optional {display_device::EnumeratedDevice::Info {}}}
       };
     }
@@ -742,11 +742,15 @@ namespace {
      * @brief Return the selected apply result while tracking retries.
      * @return The simulated Windows apply result.
      */
-    [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &) override {
+    [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &config) override {
+      last = config;
       ++attempts;
       return result;
     }
 
+    display_device::SingleDisplayConfiguration last {};  ///< Latest request submitted to the manager.
+    display_device::EnumeratedDevice::Info initial {};  ///< Mode after the first apply.
+    display_device::EnumeratedDevice::Info corrected {};  ///< Mode after a retry.
     std::vector<bool> observations {true};  ///< Sequence of layouts seen after applying configuration.
     mutable std::size_t reads {0};  ///< Number of display enumerations.
     ApplyResult result {ApplyResult::Ok};  ///< Result returned from each apply.
@@ -765,6 +769,89 @@ namespace {
   }
 }  // namespace
 
+TEST(VirtualDisplaySetup, ActivatesRequestedTopologyWithoutModeChanges) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<exclusive_settings_manager_t>(persistence)};
+  auto *fake = manager.get();
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+  EXPECT_FALSE(display_device::ensure_device_active("", true));
+  EXPECT_TRUE(display_device::ensure_device_active("virtual", true));
+  EXPECT_EQ(fake->last.m_device_prep, device_prep_t::EnsureOnlyDisplay);
+  EXPECT_EQ(fake->last.m_device_id, "virtual");
+  EXPECT_FALSE(fake->last.m_resolution);
+  EXPECT_FALSE(fake->last.m_hdr_state);
+  EXPECT_TRUE(display_device::ensure_device_active("virtual"));
+  EXPECT_EQ(fake->last.m_device_prep, device_prep_t::EnsureActive);
+}
+
+TEST(VirtualDisplaySetup, CorrectsExtendedModeDriftOnce) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<exclusive_settings_manager_t>(persistence)};
+  auto *fake = manager.get();
+  fake->observations = {false};
+  fake->initial.m_resolution = {2560, 1440};
+  fake->initial.m_refresh_rate = 120.0;
+  fake->corrected.m_resolution = {2520, 1680};
+  fake->corrected.m_refresh_rate = rational_t {60000, 1001};
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+  auto video = exclusive_video_config();
+  video.dd.configuration_option = config_option_e::ensure_active;
+  rtsp_stream::launch_session_t session {};
+  session.width = 2520;
+  session.height = 1680;
+  session.fps = 60;
+  EXPECT_TRUE(display_device::configure_virtual_display(video, session));
+  EXPECT_EQ(fake->attempts, 2);
+  EXPECT_EQ(fake->reads, 2U);
+  EXPECT_EQ(fake->last.m_resolution, fake->corrected.m_resolution);
+
+  fake->attempts = 0;
+  fake->initial = fake->corrected;
+  EXPECT_TRUE(display_device::configure_virtual_display(video, session));
+  EXPECT_EQ(fake->attempts, 1);
+
+  fake->attempts = 0;
+  fake->corrected.m_refresh_rate = fake->initial.m_refresh_rate = 120.0;
+  EXPECT_TRUE(display_device::configure_virtual_display(video, session));
+  EXPECT_EQ(fake->attempts, 2);
+}
+
+TEST(VirtualDisplaySetup, PreservesManualModeWhenCorrectingHdr) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<exclusive_settings_manager_t>(persistence)};
+  auto *fake = manager.get();
+  fake->initial.m_resolution = {1920, 1080};
+  fake->initial.m_refresh_rate = 75.0;
+  fake->initial.m_hdr_state = hdr_state_e::Disabled;
+  fake->corrected = fake->initial;
+  fake->corrected.m_hdr_state = hdr_state_e::Enabled;
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+  auto video = exclusive_video_config();
+  video.dd.resolution_option = resolution_option_e::manual;
+  video.dd.manual_resolution = "1920x1080";
+  video.dd.refresh_rate_option = refresh_rate_option_e::manual;
+  video.dd.manual_refresh_rate = "75";
+  video.dd.hdr_option = hdr_option_e::automatic;
+  rtsp_stream::launch_session_t session {};
+  session.enable_sops = true;
+  session.enable_hdr = true;
+  session.width = 2520;
+  session.height = 1680;
+  session.fps = 60;
+  EXPECT_TRUE(display_device::configure_virtual_display(video, session));
+  EXPECT_EQ(fake->attempts, 2);
+  EXPECT_EQ(fake->last.m_resolution, fake->initial.m_resolution);
+  EXPECT_EQ(fake->last.m_hdr_state, hdr_state_e::Enabled);
+  EXPECT_EQ(fake->last.m_refresh_rate, display_device::FloatingPoint(rational_t {75, 1}));
+  fake->attempts = 0;
+  fake->initial = fake->corrected;
+  EXPECT_TRUE(display_device::configure_virtual_display(video, session));
+  EXPECT_EQ(fake->attempts, 1);
+}
+
 TEST(ExclusiveDisplay, RequiresStableLayoutAndReappliesAfterAReversion) {
   [[maybe_unused]] const display_device_revert_guard_t guard;
   const auto persistence {display_device::test_make_watched_persistence()};
@@ -774,7 +861,7 @@ TEST(ExclusiveDisplay, RequiresStableLayoutAndReappliesAfterAReversion) {
   auto *manager_ptr {manager.get()};
   display_device::test_install_settings_manager(std::move(manager), persistence);
 
-  EXPECT_TRUE(display_device::configure_exclusive_display(exclusive_video_config(), {}));
+  EXPECT_TRUE(display_device::configure_virtual_display(exclusive_video_config(), {}));
   EXPECT_EQ(manager_ptr->attempts, 2);
   EXPECT_TRUE(display_device::is_only_active_display("virtual"));
   EXPECT_FALSE(display_device::is_only_active_display("physical"));
@@ -789,14 +876,14 @@ TEST(ExclusiveDisplay, RejectsDualScreenLayoutEvenWhenApplySucceeds) {
   auto *manager_ptr {manager.get()};
   display_device::test_install_settings_manager(std::move(manager), persistence);
 
-  EXPECT_FALSE(display_device::configure_exclusive_display(exclusive_video_config(), {}));
+  EXPECT_FALSE(display_device::configure_virtual_display(exclusive_video_config(), {}));
   EXPECT_EQ(manager_ptr->attempts, 3);
   EXPECT_FALSE(display_device::test_revert_retry_is_scheduled());
 }
 
 TEST(ExclusiveDisplay, HandlesUnavailableApiAndInvalidTarget) {
   [[maybe_unused]] const display_device_revert_guard_t guard;
-  EXPECT_FALSE(display_device::configure_exclusive_display(exclusive_video_config(), {}));
+  EXPECT_FALSE(display_device::configure_virtual_display(exclusive_video_config(), {}));
   EXPECT_FALSE(display_device::is_only_active_display("virtual"));
   const auto persistence {display_device::test_make_watched_persistence()};
   auto manager {std::make_unique<exclusive_settings_manager_t>(persistence)};
@@ -806,13 +893,13 @@ TEST(ExclusiveDisplay, HandlesUnavailableApiAndInvalidTarget) {
 
   auto invalid {exclusive_video_config()};
   invalid.output_name.clear();
-  EXPECT_FALSE(display_device::configure_exclusive_display(invalid, {}));
+  EXPECT_FALSE(display_device::configure_virtual_display(invalid, {}));
   EXPECT_EQ(manager_ptr->attempts, 0);
-  EXPECT_FALSE(display_device::configure_exclusive_display(exclusive_video_config(), {}));
+  EXPECT_FALSE(display_device::configure_virtual_display(exclusive_video_config(), {}));
   EXPECT_EQ(manager_ptr->attempts, 3);
   EXPECT_EQ(manager_ptr->reads, 0U);
 
   manager_ptr->result = exclusive_settings_manager_t::ApplyResult::DevicePrepFailed;
-  EXPECT_FALSE(display_device::configure_exclusive_display(exclusive_video_config(), {}));
+  EXPECT_FALSE(display_device::configure_virtual_display(exclusive_video_config(), {}));
   EXPECT_EQ(manager_ptr->attempts, 4);
 }

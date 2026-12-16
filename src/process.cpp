@@ -204,21 +204,6 @@ namespace proc {
       return refresh_rate;
     }
 
-    std::string wait_for_virtual_display_device_id(const std::string &display_name) {
-      auto retry_interval = 20ms;
-      while (retry_interval <= 640ms) {
-        const auto device_id {display_device::map_display_name(display_name)};
-        if (!device_id.empty()) {
-          return device_id;
-        }
-
-        std::this_thread::sleep_for(retry_interval);
-        retry_interval *= 2;
-      }
-
-      return {};
-    }
-
     std::vector<std::string> enumerate_active_display_device_ids() {
       const auto devices {display_device::enumerate_devices()};
       std::vector<std::string> active_device_ids;
@@ -251,6 +236,11 @@ namespace proc {
       return formatted;
     }
 
+    /**
+     * @brief Reactivate only outputs lost during hot-plug, preserving the provisional virtual layout.
+     * @param previously_active_device_ids Active outputs before adding the virtual target.
+     * @param virtual_device_id Newly resolved virtual display.
+     */
     void restore_extended_virtual_display_topology(const std::vector<std::string> &previously_active_device_ids, const std::string &virtual_device_id) {
       std::set<std::string> pending_devices;
       for (const auto &device_id : previously_active_device_ids) {
@@ -259,6 +249,9 @@ namespace proc {
         }
       }
 
+      for (const auto &id : enumerate_active_display_device_ids()) {
+        pending_devices.erase(id);
+      }
       if (pending_devices.empty()) {
         return;
       }
@@ -674,8 +667,8 @@ namespace proc {
       return !exclusive;
     }
 
-    if (!config::video.adapter_name.empty()) {
-      std::ignore = VDISPLAY::setRenderAdapterByName(utf_utils::from_utf8(config::video.adapter_name));
+    if (!config::video.adapter_name.empty() && !VDISPLAY::setRenderAdapterByName(utf_utils::from_utf8(config::video.adapter_name))) {
+      BOOST_LOG(warning) << "SudoVDA could not select render adapter [" << config::video.adapter_name << "]. Continuing with the driver's current preference.";
     }
 
     const auto previously_active_device_ids {mode == rtsp_stream::virtual_display_mode_e::extend ? enumerate_active_display_device_ids() : std::vector<std::string> {}};
@@ -689,20 +682,16 @@ namespace proc {
 
     const auto device_name {sanitize_virtual_display_identity(app_it->name, "Sunshine"sv)};
     const auto serial_number {sanitize_virtual_display_identity(app_it->id + std::string {virtual_display_mode_identity_suffix(mode)}, "VirtualDisp"sv)};
-    const auto display_name_w {VDISPLAY::createVirtualDisplay(serial_number.c_str(), device_name.c_str(), width, height, refresh_rate, guid)};
-    if (display_name_w.empty()) {
+    const auto display {VDISPLAY::createVirtualDisplay(serial_number.c_str(), device_name.c_str(), width, height, refresh_rate, guid, exclusive)};
+    if (!display) {
       BOOST_LOG(warning) << "Virtual display creation failed for ["sv << app_it->name << (exclusive ? "]. Exclusive display required."sv : "]. Falling back to the configured display."sv);
       return !exclusive;
     }
 
-    std::ignore = VDISPLAY::changeDisplaySettings(display_name_w.c_str(), width, height, refresh_rate);
-
-    const auto display_name {utf_utils::to_utf8(display_name_w)};
-    const auto device_id {wait_for_virtual_display_device_id(display_name)};
-    if (device_id.empty()) {
-      BOOST_LOG(warning) << "Created virtual display ["sv << display_name << "] could not be mapped to a display device id. Removing it."sv;
-      std::ignore = VDISPLAY::removeVirtualDisplay(guid);
-      return !exclusive;
+    const auto &[device_id, display_name] = *display;
+    const auto status = VDISPLAY::changeDisplaySettings(utf_utils::from_utf8(display_name).c_str(), width, height, refresh_rate);
+    if (status != DISP_CHANGE_SUCCESSFUL) {
+      BOOST_LOG(warning) << "Could not set temporary virtual display mode for [" << display_name << "], status=" << status;
     }
 
     virtual_display_state_t state;
@@ -735,43 +724,6 @@ namespace proc {
     return active_virtual_display.has_value();
 #else
     return false;
-#endif
-  }
-
-  void proc_t::sync_virtual_display_hdr(const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session) {
-#ifdef _WIN32
-    using hdr_option_e = config::video_t::dd_t::hdr_option_e;
-
-    if (!active_virtual_display || config::video.dd.hdr_option != hdr_option_e::automatic) {
-      return;
-    }
-
-    const auto display_name_w {utf_utils::from_utf8(active_virtual_display->display_name)};
-    const auto display_name {active_virtual_display->display_name};
-    const auto enable_hdr {launch_session->enable_hdr};
-    const auto hdr_toggle_delay {config::video.dd.wa.hdr_toggle_delay};
-
-    std::thread([display_name_w, display_name, enable_hdr, hdr_toggle_delay]() {
-      auto retry_interval = 200ms;
-      while (retry_interval <= 2s) {
-        if (enable_hdr && hdr_toggle_delay != std::chrono::milliseconds::zero()) {
-          std::ignore = VDISPLAY::setDisplayHDRByName(display_name_w.c_str(), false);
-          std::this_thread::sleep_for(hdr_toggle_delay);
-        }
-
-        if (VDISPLAY::setDisplayHDRByName(display_name_w.c_str(), enable_hdr)) {
-          BOOST_LOG(info) << "Applied HDR state ["sv << (enable_hdr ? "enabled"sv : "disabled"sv) << "] to virtual display ["sv << display_name << ']';
-          return;
-        }
-
-        std::this_thread::sleep_for(retry_interval);
-        retry_interval *= 2;
-      }
-
-      BOOST_LOG(warning) << "Failed to apply HDR state to virtual display ["sv << display_name << "] after waiting for the display to settle."sv;
-    }).detach();
-#else
-    std::ignore = launch_session;
 #endif
   }
 

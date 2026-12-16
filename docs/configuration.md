@@ -1114,7 +1114,21 @@ Changes apply to the next new streaming session.
 
 Windows only. Default: `1` (extend the desktop). Set `2` to use only the virtual display.
 Used when `virtual_display_enabled` is enabled and the client provides no preference.
-The previous display configuration is restored through the existing session cleanup.
+
+Sunshine polls for a usable virtual display for up to five seconds after SudoVDA accepts the request.
+Sunshine checks active targets immediately. If the monitor is still inactive after 800 ms,
+Sunshine requests the selected layout directly. Extended mode keeps the other displays active,
+while exclusive mode activates only the virtual display. When the session ends, Sunshine starts
+restoring the previous layout before removing the virtual monitor.
+
+Before probing encoders, Sunshine checks the virtual display's resolution, refresh rate and
+supported HDR state. If they changed during setup, Sunshine tries to correct the mode once.
+The host log records the requested configuration and the observed display settings.
+
+If setup fails, extended mode can stream the configured monitor, including a physical screen.
+Exclusive mode rejects the request if Sunshine cannot verify that only the requested monitor is active.
+For troubleshooting, look for `SudoVDA added target`, `SudoVDA temporary activation` and
+`SudoVDA CCD target` in the host log. The last entry lists Windows display paths at timeout.
 
 ### dd_configuration_option
 

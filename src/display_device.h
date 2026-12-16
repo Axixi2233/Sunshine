@@ -78,9 +78,10 @@ namespace display_device {
   /**
    * @brief Ensure that a specific display device is active immediately.
    * @param device_id Stable device id returned by enumerate_devices().
+   * @param exclusive Switch directly to the requested target alone when true.
    * @returns True if the device is active or was activated successfully.
    */
-  [[nodiscard]] bool ensure_device_active(const std::string &device_id);
+  [[nodiscard]] bool ensure_device_active(const std::string &device_id, bool exclusive = false);
 
   /**
    * @brief Configure the display device based on the user configuration and the session information.
@@ -119,12 +120,12 @@ namespace display_device {
   void configure_display(const SingleDisplayConfiguration &config);
 
   /**
-   * @brief Apply an exclusive virtual display configuration and verify that the layout settles.
-   * @param video_config Video settings with the stable virtual display ID and exclusive preparation.
+   * @brief Apply a virtual display configuration synchronously and verify the resulting mode.
+   * @param video_config Video settings with the stable virtual display ID and requested topology.
    * @param session Session resolution, refresh rate and HDR preference.
-   * @return True only after two successive observations show only the requested display active.
+   * @return True when the target is active and any requested exclusivity is stable. Mode drift is logged.
    */
-  [[nodiscard]] bool configure_exclusive_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
+  [[nodiscard]] bool configure_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
 
   /**
    * @brief Check whether the requested display is the only active Windows display.

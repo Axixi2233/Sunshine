@@ -156,10 +156,6 @@ namespace proc {
      */
     [[nodiscard]] bool prepare_virtual_display(int app_id, const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session);
     /**
-     * @brief Apply the launch session HDR mode to the active virtual display.
-     */
-    void sync_virtual_display_hdr(const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session);
-    /**
      * @return Whether a virtual display is currently owned by Sunshine.
      */
     [[nodiscard]] bool virtual_display_active() const;
