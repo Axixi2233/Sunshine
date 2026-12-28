@@ -14,6 +14,9 @@
 // lib includes
 #include <display_device/settings_manager_interface.h>
 #include <display_device/settings_persistence_interface.h>
+#ifdef _WIN32
+  #include <display_device/windows/json.h>
+#endif
 
 // local includes
 #include <src/config.h>
@@ -958,6 +961,7 @@ TEST(ExclusiveDisplay, RejectsDualScreenLayoutEvenWhenApplySucceeds) {
 
 TEST(ExclusiveDisplay, HandlesUnavailableApiAndInvalidTarget) {
   [[maybe_unused]] const display_device_revert_guard_t guard;
+  display_device::test_set_retry_interval(1ms);
   EXPECT_FALSE(display_device::configure_virtual_display(exclusive_video_config(), {}));
   EXPECT_FALSE(display_device::is_only_active_display("virtual"));
   const auto persistence {display_device::test_make_watched_persistence()};
@@ -971,10 +975,327 @@ TEST(ExclusiveDisplay, HandlesUnavailableApiAndInvalidTarget) {
   EXPECT_FALSE(display_device::configure_virtual_display(invalid, {}));
   EXPECT_EQ(manager_ptr->attempts, 0);
   EXPECT_FALSE(display_device::configure_virtual_display(exclusive_video_config(), {}));
-  EXPECT_EQ(manager_ptr->attempts, 3);
+  EXPECT_EQ(manager_ptr->attempts, 20);
   EXPECT_EQ(manager_ptr->reads, 0U);
 
   manager_ptr->result = exclusive_settings_manager_t::ApplyResult::DevicePrepFailed;
   EXPECT_FALSE(display_device::configure_virtual_display(exclusive_video_config(), {}));
-  EXPECT_EQ(manager_ptr->attempts, 4);
+  EXPECT_EQ(manager_ptr->attempts, 21);
 }
+
+namespace {
+  /**
+   * @brief Settings manager that simulates scripted apply outcomes, device lists, and persisted state writes.
+   */
+  class scripted_virtual_display_manager_t final: public redock_settings_manager_t {
+  public:
+    /**
+     * @brief Construct a scripted settings manager sharing the test persistence object.
+     *
+     * @param persistence Persistence object observed by `display_device`.
+     */
+    explicit scripted_virtual_display_manager_t(std::shared_ptr<display_device::SettingsPersistenceInterface> persistence):
+        redock_settings_manager_t {persistence},
+        persisted {std::move(persistence)} {}
+
+    /**
+     * @copydoc display_device::SettingsManagerInterface::applySettings
+     */
+    [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &config) override {
+      last_config = config;
+      ++apply_calls;
+
+      ApplyResult outcome {ApplyResult::Ok};
+      if (!apply_outcomes.empty()) {
+        const auto index {std::min(static_cast<std::size_t>(apply_calls - 1), apply_outcomes.size() - 1)};
+        outcome = apply_outcomes[index];
+      }
+
+      if (outcome == ApplyResult::Ok && on_apply_ok) {
+        on_apply_ok(config, *persisted);
+      }
+
+      return outcome;
+    }
+
+    /**
+     * @copydoc display_device::SettingsManagerInterface::resetPersistence
+     */
+    [[nodiscard]] bool resetPersistence() override {
+      ++reset_calls;
+      if (!reset_succeeds) {
+        return false;
+      }
+      return persisted->clear();
+    }
+
+    std::shared_ptr<display_device::SettingsPersistenceInterface> persisted;  ///< Shared persistence backing store.
+    display_device::SingleDisplayConfiguration last_config {};  ///< Most recent configuration passed to applySettings.
+    std::vector<ApplyResult> apply_outcomes {};  ///< Scripted results for successive applySettings calls.
+    std::function<void(const display_device::SingleDisplayConfiguration &, display_device::SettingsPersistenceInterface &)> on_apply_ok {};  ///< Optional callback run on ApplyResult::Ok.
+    int apply_calls {0};  ///< Total applySettings invocations.
+    int reset_calls {0};  ///< Total resetPersistence invocations.
+    bool reset_succeeds {true};  ///< Whether resetPersistence reports success.
+  };
+
+#ifdef _WIN32
+  /**
+   * @brief Serialize a minimal Windows `SingleDisplayConfigState` into raw persistence bytes.
+   *
+   * @param initial_topology Initial active topology to store.
+   * @param modified_topology Modified active topology to store.
+   * @return UTF-8 JSON bytes matching `display_device.state`.
+   */
+  std::vector<std::uint8_t> make_win_state_bytes(
+    const display_device::ActiveTopology &initial_topology,
+    const display_device::ActiveTopology &modified_topology
+  ) {
+    display_device::SingleDisplayConfigState state {};
+    state.m_initial.m_topology = initial_topology;
+    for (const auto &group : initial_topology) {
+      for (const auto &id : group) {
+        state.m_initial.m_primary_devices.insert(id);
+      }
+    }
+    state.m_modified.m_topology = modified_topology;
+
+    const auto json {display_device::toJson(state)};
+    return {json.begin(), json.end()};
+  }
+#endif
+}  // namespace
+
+TEST(ExclusiveDisplay, RecoversAfterTransientApiUnavailable) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  display_device::test_set_retry_interval(1ms);
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<scripted_virtual_display_manager_t>(persistence)};
+  manager->set_devices({
+    {.m_device_id = "virtual", .m_info = display_device::EnumeratedDevice::Info {.m_primary = true}},
+    {.m_device_id = "physical", .m_info = std::nullopt},
+  });
+  manager->apply_outcomes = {
+    scripted_virtual_display_manager_t::ApplyResult::ApiTemporarilyUnavailable,
+    scripted_virtual_display_manager_t::ApplyResult::ApiTemporarilyUnavailable,
+    scripted_virtual_display_manager_t::ApplyResult::ApiTemporarilyUnavailable,
+    scripted_virtual_display_manager_t::ApplyResult::ApiTemporarilyUnavailable,
+    scripted_virtual_display_manager_t::ApplyResult::Ok,
+  };
+  auto *manager_ptr {manager.get()};
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  EXPECT_TRUE(display_device::configure_virtual_display(exclusive_video_config(), {}));
+  EXPECT_EQ(manager_ptr->apply_calls, 5);
+}
+
+TEST(VirtualDisplayPersistence, SnapshotsInitialPhysicalTopologyBeforeVirtualDisplay) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  EXPECT_FALSE(display_device::snapshot_initial_configuration());
+
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<scripted_virtual_display_manager_t>(persistence)};
+  auto *manager_ptr {manager.get()};
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  // No active primary display (headless / standby): nothing physical to snapshot.
+  manager_ptr->set_devices({});
+  EXPECT_FALSE(display_device::snapshot_initial_configuration());
+  EXPECT_EQ(manager_ptr->apply_calls, 0);
+
+  manager_ptr->set_devices({
+    {.m_device_id = "physical", .m_friendly_name = "LG TV", .m_info = std::nullopt},
+  });
+  EXPECT_FALSE(display_device::snapshot_initial_configuration());
+  EXPECT_EQ(manager_ptr->apply_calls, 0);
+
+#ifdef _WIN32
+  // An active SudoVDA virtual monitor must not be snapshotted as the physical initial topology.
+  manager_ptr->set_devices({
+    {
+      .m_device_id = "{sudovda-active}",
+      .m_friendly_name = "Desktop",
+      .m_edid = display_device::EdidData {.m_manufacturer_id = "SMK", .m_product_code = "D1CE", .m_serial_number = 1},
+      .m_info = display_device::EnumeratedDevice::Info {.m_primary = true},
+    },
+  });
+  EXPECT_FALSE(display_device::snapshot_initial_configuration());
+  EXPECT_EQ(manager_ptr->apply_calls, 0);
+#endif
+
+  // Active physical primary display with clean persistence stores a VerifyOnly snapshot.
+  manager_ptr->set_devices({
+    {.m_device_id = "lg-tv", .m_friendly_name = "LG TV", .m_info = display_device::EnumeratedDevice::Info {.m_primary = true}},
+    {.m_device_id = "x256k", .m_friendly_name = "X256K", .m_info = std::nullopt},
+  });
+  manager_ptr->on_apply_ok = [](const auto &, auto &store) {
+#ifdef _WIN32
+    ASSERT_TRUE(store.store(make_win_state_bytes({{"lg-tv"}}, {{"lg-tv"}})));
+#else
+    ASSERT_TRUE(store.store({1}));
+#endif
+  };
+  EXPECT_TRUE(display_device::snapshot_initial_configuration());
+  EXPECT_EQ(manager_ptr->apply_calls, 1);
+  EXPECT_EQ(manager_ptr->last_config.m_device_prep, device_prep_t::VerifyOnly);
+  EXPECT_TRUE(manager_ptr->last_config.m_device_id.empty());
+  EXPECT_FALSE(manager_ptr->last_config.m_resolution.has_value());
+  EXPECT_FALSE(manager_ptr->last_config.m_refresh_rate.has_value());
+  EXPECT_FALSE(manager_ptr->last_config.m_hdr_state.has_value());
+
+  // Existing valid persistence is preserved without re-snapshotting.
+  EXPECT_FALSE(display_device::snapshot_initial_configuration());
+  EXPECT_EQ(manager_ptr->apply_calls, 1);
+
+#ifdef _WIN32
+  // Stale persistence referencing only missing devices is cleared and replaced with the active physical topology.
+  ASSERT_TRUE(persistence->store(make_win_state_bytes({{"{stale-sudovda}"}}, {{"{stale-sudovda}"}})));
+  EXPECT_TRUE(display_device::snapshot_initial_configuration());
+  EXPECT_EQ(manager_ptr->reset_calls, 1);
+  EXPECT_EQ(manager_ptr->apply_calls, 2);
+#endif
+}
+
+#ifdef _WIN32
+TEST(VirtualDisplayPersistence, ClearsEphemeralOnlyPersistenceAfterSetup) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  display_device::test_set_retry_interval(1ms);
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<scripted_virtual_display_manager_t>(persistence)};
+  auto *manager_ptr {manager.get()};
+  manager_ptr->set_devices({
+    {
+      .m_device_id = "virtual",
+      .m_friendly_name = "Desktop",
+      .m_edid = display_device::EdidData {.m_manufacturer_id = "SMK", .m_product_code = "D1CE", .m_serial_number = 1},
+      .m_info = display_device::EnumeratedDevice::Info {.m_primary = true},
+    },
+  });
+  manager_ptr->on_apply_ok = [](const auto &, auto &store) {
+    ASSERT_TRUE(store.store(make_win_state_bytes({{"virtual"}}, {{"virtual"}})));
+  };
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  // Ephemeral virtual display (SudoVDA) in headless mode must not persist itself as the initial topology.
+  EXPECT_TRUE(display_device::configure_virtual_display(exclusive_video_config(), {}, true));
+  EXPECT_EQ(manager_ptr->reset_calls, 1);
+  const auto after_ephemeral {persistence->load()};
+  ASSERT_TRUE(after_ephemeral.has_value());
+  EXPECT_TRUE(after_ephemeral->empty());
+
+  // Non-ephemeral (external) display keeps its persisted state intact.
+  EXPECT_TRUE(display_device::configure_virtual_display(exclusive_video_config(), {}, false));
+  EXPECT_EQ(manager_ptr->reset_calls, 1);
+  const auto after_external {persistence->load()};
+  ASSERT_TRUE(after_external.has_value());
+  EXPECT_FALSE(after_external->empty());
+
+  // Ephemeral virtual display with a real physical initial topology preserves that physical persistence.
+  manager_ptr->on_apply_ok = [](const auto &, auto &store) {
+    ASSERT_TRUE(store.store(make_win_state_bytes({{"physical-tv"}}, {{"virtual"}})));
+  };
+  EXPECT_TRUE(display_device::configure_virtual_display(exclusive_video_config(), {}, true));
+  EXPECT_EQ(manager_ptr->reset_calls, 1);
+  const auto after_physical_snapshot {persistence->load()};
+  ASSERT_TRUE(after_physical_snapshot.has_value());
+  EXPECT_FALSE(after_physical_snapshot->empty());
+}
+
+TEST(VirtualDisplayPersistence, RecoversFromStaleInitialStateOnDevicePrepFailed) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  display_device::test_set_retry_interval(1ms);
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<scripted_virtual_display_manager_t>(persistence)};
+  auto *manager_ptr {manager.get()};
+  manager_ptr->set_devices({
+    {
+      .m_device_id = "virtual",
+      .m_friendly_name = "Desktop",
+      .m_edid = display_device::EdidData {.m_manufacturer_id = "SMK", .m_product_code = "D1CE", .m_serial_number = 256},
+      .m_info = display_device::EnumeratedDevice::Info {.m_primary = true},
+    },
+  });
+  ASSERT_TRUE(persistence->store(make_win_state_bytes({{"{stale-target-265}"}}, {{"{stale-target-265}"}})));
+  manager_ptr->apply_outcomes = {
+    scripted_virtual_display_manager_t::ApplyResult::DevicePrepFailed,
+    scripted_virtual_display_manager_t::ApplyResult::Ok,
+  };
+  manager_ptr->on_apply_ok = [](const auto &, auto &store) {
+    ASSERT_TRUE(store.store(make_win_state_bytes({{"virtual"}}, {{"virtual"}})));
+  };
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  EXPECT_TRUE(display_device::configure_virtual_display(exclusive_video_config(), {}, true));
+  EXPECT_EQ(manager_ptr->apply_calls, 2);
+  EXPECT_EQ(manager_ptr->reset_calls, 2);  // Once for stale state recovery, once to clear ephemeral-only persistence.
+  const auto stored {persistence->load()};
+  ASSERT_TRUE(stored.has_value());
+  EXPECT_TRUE(stored->empty());
+
+  // When persisted initial state references a device that IS still available, DevicePrepFailed must not clear it.
+  manager_ptr->apply_calls = 0;
+  manager_ptr->reset_calls = 0;
+  manager_ptr->apply_outcomes = {scripted_virtual_display_manager_t::ApplyResult::DevicePrepFailed};
+  ASSERT_TRUE(persistence->store(make_win_state_bytes({{"virtual"}}, {{"virtual"}})));
+  EXPECT_FALSE(display_device::configure_virtual_display(exclusive_video_config(), {}, true));
+  EXPECT_EQ(manager_ptr->apply_calls, 1);
+  EXPECT_EQ(manager_ptr->reset_calls, 0);
+}
+
+TEST(DisplayDeviceRevert, DiscardsUnrecoverableStalePersistenceWithoutForcingExtend) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  display_device::test_set_retry_interval(10ms);
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<scripted_virtual_display_manager_t>(persistence)};
+  auto *manager_ptr {manager.get()};
+
+  // Desktop dual-monitor setup: LG TV active, X256K disabled, stale SudoVDA ID in persistence.
+  manager_ptr->set_devices({
+    {.m_device_id = "x256k", .m_friendly_name = "X256K", .m_info = std::nullopt, .m_is_internal = false},
+    {.m_device_id = "lg-tv", .m_friendly_name = "LG TV", .m_info = display_device::EnumeratedDevice::Info {.m_primary = true}, .m_is_internal = false},
+  });
+  ASSERT_TRUE(persistence->store(make_win_state_bytes({{"{stale-sudovda-256}"}}, {{"{stale-sudovda-256}"}})));
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  display_device::revert_configuration();
+
+  EXPECT_EQ(manager_ptr->progress().revert_calls, 0);
+  EXPECT_EQ(manager_ptr->reset_calls, 1);
+  EXPECT_TRUE(wait_until_revert_stops());
+  const auto after_discard {persistence->load()};
+  ASSERT_TRUE(after_discard.has_value());
+  EXPECT_TRUE(after_discard->empty());
+
+  // Counter-case 1: Laptop with an internal panel still runs normal revert so redock recovery works.
+  manager_ptr->set_keep_pending(false);
+  manager_ptr->reset_calls = 0;
+  manager_ptr->set_devices({
+    {.m_device_id = "panel", .m_friendly_name = "Internal Panel", .m_info = display_device::EnumeratedDevice::Info {.m_primary = true}, .m_is_internal = true},
+  });
+  ASSERT_TRUE(persistence->store(make_win_state_bytes({{"dock-monitor"}}, {{"dock-monitor"}})));
+
+  display_device::revert_configuration();
+
+  EXPECT_EQ(manager_ptr->progress().revert_calls, 1);
+  EXPECT_EQ(manager_ptr->reset_calls, 0);
+  EXPECT_TRUE(wait_until_revert_stops());
+
+  // Counter-case 2: Only an active SudoVDA display present (no active physical display) must not discard a physical initial state.
+  manager_ptr->reset_calls = 0;
+  manager_ptr->set_devices({
+    {
+      .m_device_id = "{sudovda-active}",
+      .m_friendly_name = "Desktop",
+      .m_edid = display_device::EdidData {.m_manufacturer_id = "SMK", .m_product_code = "D1CE", .m_serial_number = 1},
+      .m_info = display_device::EnumeratedDevice::Info {.m_primary = true},
+      .m_is_internal = false,
+    },
+  });
+  ASSERT_TRUE(persistence->store(make_win_state_bytes({{"lg-tv"}}, {{"{sudovda-active}"}})));
+
+  display_device::revert_configuration();
+
+  EXPECT_EQ(manager_ptr->progress().revert_calls, 2);
+  EXPECT_EQ(manager_ptr->reset_calls, 0);
+  EXPECT_TRUE(wait_until_revert_stops());
+}
+#endif

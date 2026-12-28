@@ -1169,7 +1169,7 @@ namespace nvhttp {
   std::string_view prepare_stream_display(const std::shared_ptr<rtsp_stream::launch_session_t> &session) {
     const bool exclusive {proc::proc.virtual_display_active() && config::video.dd.configuration_option == config::video_t::dd_t::config_option_e::ensure_only_display};
     if (proc::proc.virtual_display_active()) {
-      if (!display_device::configure_virtual_display(config::video, *session) && exclusive) {
+      if (!display_device::configure_virtual_display(config::video, *session, proc::proc.virtual_display_is_ephemeral()) && exclusive) {
         return "Windows could not activate only the virtual display."sv;
       }
     } else {

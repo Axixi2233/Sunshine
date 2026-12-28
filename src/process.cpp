@@ -563,6 +563,14 @@ namespace proc {
 #endif
   }
 
+  bool proc_t::virtual_display_is_ephemeral() const {
+#ifdef _WIN32
+    return active_virtual_display.has_value() && active_virtual_display->display.is_ephemeral;
+#else
+    return false;
+#endif
+  }
+
   void proc_t::release_virtual_display() {
 #ifdef _WIN32
     if (!active_virtual_display) {

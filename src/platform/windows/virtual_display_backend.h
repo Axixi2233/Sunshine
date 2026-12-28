@@ -41,6 +41,7 @@ namespace VDISPLAY {
     std::string device_id;  ///< Stable libdisplaydevice ID for display configuration and capture.
     std::string display_name;  ///< Current GDI display name, or empty if the display is inactive before setup.
     bool supports_immediate_revert {true};  ///< Whether display revert should bypass the configured delay on release.
+    bool is_ephemeral {false};  ///< Whether this backend creates and removes the display per session.
     std::function<void()> release;  ///< Optional backend-specific teardown executed after display settings revert.
   };
 

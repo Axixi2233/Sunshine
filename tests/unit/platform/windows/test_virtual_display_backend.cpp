@@ -98,6 +98,7 @@ namespace {
     EXPECT_EQ(inactive_acquired->device_id, "{external-dummy-inactive}");
     EXPECT_TRUE(inactive_acquired->display_name.empty());
     EXPECT_TRUE(inactive_acquired->supports_immediate_revert);
+    EXPECT_FALSE(inactive_acquired->is_ephemeral);
     EXPECT_FALSE(static_cast<bool>(inactive_acquired->release));
 
     // Active display matched by GDI display name resolves to its stable device ID.
@@ -107,6 +108,7 @@ namespace {
     EXPECT_EQ(active_acquired->backend_name, "external");
     EXPECT_EQ(active_acquired->device_id, "{external-vdd-active}");
     EXPECT_EQ(active_acquired->display_name, R"(\\.\DISPLAY2)");
+    EXPECT_FALSE(active_acquired->is_ephemeral);
     EXPECT_FALSE(static_cast<bool>(active_acquired->release));
   }
 

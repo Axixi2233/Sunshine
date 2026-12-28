@@ -156,9 +156,17 @@ namespace proc {
      */
     [[nodiscard]] bool prepare_virtual_display(int app_id, const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session);
     /**
-     * @return Whether a virtual display is currently owned by Sunshine.
+     * @brief Check whether a virtual display is currently owned by Sunshine.
+     *
+     * @return True when a virtual display is active.
      */
     [[nodiscard]] bool virtual_display_active() const;
+    /**
+     * @brief Check whether the active virtual display is an ephemeral per-session monitor.
+     *
+     * @return True when an ephemeral backend such as SudoVDA owns the active virtual display.
+     */
+    [[nodiscard]] bool virtual_display_is_ephemeral() const;
     /**
      * @brief Remove the active virtual display and restore display configuration.
      */

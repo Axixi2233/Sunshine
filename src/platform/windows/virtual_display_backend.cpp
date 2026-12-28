@@ -251,6 +251,7 @@ namespace VDISPLAY {
         }
 
         const auto previously_active_device_ids {!request.exclusive ? enumerate_active_display_device_ids() : std::vector<std::string> {}};
+        const bool captured_initial_snapshot {display_device::snapshot_initial_configuration()};
         const auto guid {make_sudovda_guid(request)};
 
         const auto mode_suffix {request.exclusive ? "Solo"sv : "Ext"sv};
@@ -258,6 +259,9 @@ namespace VDISPLAY {
         const auto serial_number {sanitize_virtual_display_identity(request.app_id + std::string {mode_suffix}, "VirtualDisp"sv)};
         const auto display {createVirtualDisplay(serial_number.c_str(), device_name.c_str(), request.width, request.height, request.refresh_rate, guid, request.exclusive)};
         if (!display) {
+          if (captured_initial_snapshot) {
+            display_device::revert_configuration(true);
+          }
           return std::nullopt;
         }
 
@@ -275,6 +279,7 @@ namespace VDISPLAY {
           std::string {name()},
           device_id,
           display_name,
+          true,
           true,
           [this, guid, display_name]() {
             if (_driver_status == DRIVER_STATUS::OK) {
@@ -405,6 +410,7 @@ namespace VDISPLAY {
       matched->m_device_id,
       matched->m_display_name,
       true,
+      false,
       {}
     };
   }

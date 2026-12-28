@@ -76,6 +76,18 @@ namespace display_device {
   [[nodiscard]] std::string map_display_name(const std::string &display_name);
 
   /**
+   * @brief Persist the current active physical display topology before hot-plugging an ephemeral virtual display.
+   *
+   * Hot-plugging a virtual display can cause Windows to immediately switch to a cached single-display
+   * topology before `configure_virtual_display()` runs. Capturing the current physical topology ahead
+   * of time keeps the real physical layout as the persisted initial state so reverting restores it.
+   *
+   * @return True when a fresh initial state snapshot was stored by this call; false when persistence
+   *         already existed, no active physical primary display was present, or the API was unavailable.
+   */
+  [[nodiscard]] bool snapshot_initial_configuration();
+
+  /**
    * @brief Ensure that a specific display device is active immediately.
    * @param device_id Stable device id returned by enumerate_devices().
    * @param exclusive Switch directly to the requested target alone when true.
@@ -121,11 +133,15 @@ namespace display_device {
 
   /**
    * @brief Apply a virtual display configuration synchronously and verify the resulting mode.
+   *
    * @param video_config Video settings with the stable virtual display ID and requested topology.
    * @param session Session resolution, refresh rate and HDR preference.
+   * @param ephemeral_display True when Sunshine owns and tears down this virtual display per session (e.g. SudoVDA).
+   *                          When true, persisted state whose initial topology references only ephemeral virtual
+   *                          displays is cleared so temporary IDs cannot poison later boots or sessions.
    * @return True when the target is active and any requested exclusivity is stable. Mode drift is logged.
    */
-  [[nodiscard]] bool configure_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
+  [[nodiscard]] bool configure_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session, bool ephemeral_display = false);
 
   /**
    * @brief Check whether the requested display is the only active Windows display.

@@ -33,6 +33,7 @@
 
 // platform-specific includes
 #ifdef _WIN32
+  #include <display_device/windows/json.h>
   #include <display_device/windows/settings_manager.h>
   #include <display_device/windows/win_api_layer.h>
   #include <display_device/windows/win_display_device.h>
@@ -48,6 +49,10 @@
 namespace display_device {
   namespace {
     constexpr std::chrono::milliseconds DEFAULT_RETRY_INTERVAL {5000};
+    constexpr std::chrono::milliseconds VIRTUAL_DISPLAY_SETTLE_DELAY {200};
+    constexpr std::chrono::milliseconds VIRTUAL_DISPLAY_API_RETRY_DELAY {200};
+    constexpr int MAX_VIRTUAL_DISPLAY_LAYOUT_ATTEMPTS {3};
+    constexpr int MAX_VIRTUAL_DISPLAY_API_UNAVAILABLE_RETRIES {20};
 
     /**
      * @brief Persistence wrapper that remembers whether a settings record is still stored.
@@ -780,6 +785,147 @@ namespace display_device {
       try_indefinitely_with_delay  ///< Keep trying to revert indefinitely, but delay the first try by some amount of time.
     };
 
+#ifdef _WIN32
+    /**
+     * @brief Parse the persisted Windows initial topology device IDs when available.
+     *
+     * @param persistence_watch Persistence wrapper storing the serialized state bytes.
+     * @return Flattened initial topology IDs, or std::nullopt when no valid state is stored.
+     */
+    [[nodiscard]] std::optional<StringSet> load_persisted_initial_ids(const std::shared_ptr<watched_settings_persistence_t> &persistence_watch) {
+      if (!persistence_watch) {
+        return std::nullopt;
+      }
+
+      const auto persisted_bytes {persistence_watch->load()};
+      if (!persisted_bytes || persisted_bytes->empty()) {
+        return std::nullopt;
+      }
+
+      SingleDisplayConfigState state {};
+      if (!fromJson({persisted_bytes->begin(), persisted_bytes->end()}, state)) {
+        return std::nullopt;
+      }
+
+      StringSet ids;
+      for (const auto &group : state.m_initial.m_topology) {
+        for (const auto &id : group) {
+          if (!id.empty()) {
+            ids.insert(id);
+          }
+        }
+      }
+
+      if (ids.empty()) {
+        return std::nullopt;
+      }
+
+      return ids;
+    }
+
+    /**
+     * @brief Check whether none of the persisted initial devices exist in the enumerated device list.
+     *
+     * @param initial_ids Flattened device IDs from the persisted initial topology.
+     * @param devices Currently enumerated display devices.
+     * @return True when initial_ids is non-empty and shares no device ID with devices.
+     */
+    [[nodiscard]] bool initial_devices_all_missing(const StringSet &initial_ids, const EnumeratedDeviceList &devices) {
+      if (initial_ids.empty()) {
+        return false;
+      }
+
+      return std::ranges::none_of(devices, [&initial_ids](const auto &device) {
+        return initial_ids.contains(device.m_device_id);
+      });
+    }
+
+    /**
+     * @brief Check whether an enumerated device matches a SudoVDA virtual monitor EDID.
+     *
+     * @param device Enumerated display device.
+     * @return True when the EDID manufacturer and product code match SudoVDA.
+     */
+    [[nodiscard]] bool is_sudovda_device(const EnumeratedDevice &device) {
+      return device.m_edid &&
+             device.m_edid->m_manufacturer_id == "SMK" &&
+             device.m_edid->m_product_code == "D1CE";
+    }
+
+    /**
+     * @brief Check whether every device ID in a persisted initial topology refers only to an ephemeral virtual display.
+     *
+     * @param initial_ids Flattened device IDs from the persisted initial topology.
+     * @param active_virtual_device_id Device ID of the currently prepared ephemeral virtual display.
+     * @param devices Currently enumerated display devices.
+     * @return True when initial_ids is non-empty and every entry is either active_virtual_device_id or a SudoVDA device.
+     */
+    [[nodiscard]] bool all_ephemeral_virtual_displays(
+      const StringSet &initial_ids,
+      const std::string &active_virtual_device_id,
+      const EnumeratedDeviceList &devices
+    ) {
+      if (initial_ids.empty()) {
+        return false;
+      }
+
+      return std::ranges::all_of(initial_ids, [&active_virtual_device_id, &devices](const auto &id) {
+        if (!active_virtual_device_id.empty() && id == active_virtual_device_id) {
+          return true;
+        }
+        const auto it {std::ranges::find(devices, id, &EnumeratedDevice::m_device_id)};
+        return it != devices.end() && is_sudovda_device(*it);
+      });
+    }
+
+    /**
+     * @brief Discard stale persistence that cannot be recovered and would otherwise force-extend all displays.
+     *
+     * When all persisted initial devices are gone, no internal display exists for laptop redock recovery,
+     * and the system already has an active display layout, calling `revertSettings()` is guaranteed to
+     * fail and execute `libdisplaydevice`'s full-extended fallback. Clearing the dead state instead
+     * preserves the user's current monitor configuration and breaks boot-time revert loops.
+     *
+     * @param devices Currently enumerated display devices.
+     * @param persistence_watch Persistence wrapper storing the serialized state bytes.
+     * @param settings_iface Settings manager used to reset persistence.
+     * @return True when unrecoverable stale persistence was detected and cleared.
+     */
+    [[nodiscard]] bool discard_unrecoverable_stale_persistence(
+      const EnumeratedDeviceList &devices,
+      const std::shared_ptr<watched_settings_persistence_t> &persistence_watch,
+      SettingsManagerInterface &settings_iface
+    ) {
+      if (devices.empty()) {
+        return false;
+      }
+
+      const bool has_active_physical_display {std::ranges::any_of(devices, [](const auto &device) {
+        return device.m_info.has_value() && !is_sudovda_device(device);
+      })};
+      const bool has_internal_display {std::ranges::any_of(devices, [](const auto &device) {
+        return device.m_is_internal;
+      })};
+      if (!has_active_physical_display || has_internal_display) {
+        return false;
+      }
+
+      const auto initial_ids {load_persisted_initial_ids(persistence_watch)};
+      if (!initial_ids || !initial_devices_all_missing(*initial_ids, devices)) {
+        return false;
+      }
+
+      BOOST_LOG(warning) << "Discarding stale display persistence because none of the saved initial devices are available while an active display layout is already present: "
+                         << toJson(*initial_ids, JSON_COMPACT);
+      if (!settings_iface.resetPersistence()) {
+        BOOST_LOG(warning) << "Failed to reset stale display persistence.";
+        return false;
+      }
+
+      return true;
+    }
+#endif
+
     /**
      * @brief Attempt one scheduled revert, stopping when the saved layout is fully restored.
      * @param try_once Stop after a single revert regardless of the result.
@@ -790,26 +936,38 @@ namespace display_device {
      */
     void try_revert_settings(const bool try_once, StringSet &tried_out_devices, const std::shared_ptr<watched_settings_persistence_t> &persistence_watch, SettingsManagerInterface &settings_iface, SchedulerStopToken &stop_token) {
       if (try_once) {
+#ifdef _WIN32
+        if (persistence_watch && persistence_watch->has_pending_restores()) {
+          if (const auto devices {settings_iface.enumAvailableDevices()};
+              discard_unrecoverable_stale_persistence(devices, persistence_watch, settings_iface)) {
+            stop_token.requestStop();
+            return;
+          }
+        }
+#endif
         std::ignore = settings_iface.revertSettings();
         stop_token.requestStop();
         return;
       }
 
-      auto available_devices {[&settings_iface]() {
-        const auto devices {settings_iface.enumAvailableDevices()};
-        StringSet parsed_devices;
+      const auto devices {settings_iface.enumAvailableDevices()};
+#ifdef _WIN32
+      if (persistence_watch && persistence_watch->has_pending_restores() &&
+          discard_unrecoverable_stale_persistence(devices, persistence_watch, settings_iface)) {
+        stop_token.requestStop();
+        return;
+      }
+#endif
 
-        std::transform(
-          std::begin(devices),
-          std::end(devices),
-          std::inserter(parsed_devices, std::end(parsed_devices)),
-          [](const auto &device) {
-            return device.m_device_id + " - " + device.m_friendly_name;
-          }
-        );
-
-        return parsed_devices;
-      }()};
+      StringSet available_devices;
+      std::transform(
+        std::begin(devices),
+        std::end(devices),
+        std::inserter(available_devices, std::end(available_devices)),
+        [](const auto &device) {
+          return device.m_device_id + " - " + device.m_friendly_name;
+        }
+      );
       if (available_devices == tried_out_devices) {
         BOOST_LOG(debug) << "Skipping reverting configuration, because no newly added/removed devices were detected since last check. Currently available devices:\n"
                          << toJson(available_devices);
@@ -971,6 +1129,71 @@ namespace display_device {
     return {};
   }
 
+  bool snapshot_initial_configuration() {
+    std::lock_guard lock {DD_DATA.mutex};
+    if (!DD_DATA.sm_instance) {
+      return false;
+    }
+
+    const auto persistence_watch {DD_DATA.persistence_watch};
+    return DD_DATA.sm_instance->execute([&persistence_watch](auto &settings_iface, auto &stop_token) {
+      const auto devices {settings_iface.enumAvailableDevices()};
+      if (persistence_watch && persistence_watch->has_pending_restores()) {
+#ifdef _WIN32
+        if (!devices.empty()) {
+          if (const auto initial_ids {load_persisted_initial_ids(persistence_watch)};
+              initial_ids && initial_devices_all_missing(*initial_ids, devices)) {
+            BOOST_LOG(warning) << "Discarding stale display persistence before virtual display setup because none of the saved initial devices exist anymore: "
+                               << toJson(*initial_ids, JSON_COMPACT);
+            stop_token.requestStop();
+            if (!settings_iface.resetPersistence()) {
+              BOOST_LOG(warning) << "Failed to reset stale display persistence before virtual display setup.";
+              return false;
+            }
+          } else {
+            return false;
+          }
+        } else {
+          return false;
+        }
+#else
+        return false;
+#endif
+      }
+
+      const bool has_physical_primary {std::ranges::any_of(devices, [](const auto &device) {
+        if (!device.m_info || !device.m_info->m_primary) {
+          return false;
+        }
+#ifdef _WIN32
+        return !is_sudovda_device(device);
+#else
+        return true;
+#endif
+      })};
+      if (!has_physical_primary) {
+        return false;
+      }
+
+      stop_token.requestStop();
+      const SingleDisplayConfiguration verify_config {
+        {},
+        SingleDisplayConfiguration::DevicePreparation::VerifyOnly,
+        std::nullopt,
+        std::nullopt,
+        std::nullopt
+      };
+      const auto result {settings_iface.applySettings(verify_config)};
+      if (result == SettingsManagerInterface::ApplyResult::Ok) {
+        BOOST_LOG(info) << "Captured initial physical display topology before creating virtual display.";
+        return true;
+      }
+
+      BOOST_LOG(warning) << "Could not capture initial physical display topology before creating virtual display: " << apply_result_name(result);
+      return false;
+    });
+  }
+
   bool ensure_device_active(const std::string &device_id, bool exclusive) {
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance || device_id.empty()) {
@@ -1087,7 +1310,7 @@ namespace display_device {
     }
   }  // namespace
 
-  bool configure_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
+  bool configure_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session, const bool ephemeral_display) {
     using Prep = SingleDisplayConfiguration::DevicePreparation;
     auto parsed {parse_configuration(video_config, session)};
     auto *config {std::get_if<SingleDisplayConfiguration>(&parsed)};
@@ -1109,14 +1332,25 @@ namespace display_device {
     if (!expected.m_refresh_rate && session.fps > 0) {
       expected.m_refresh_rate = Rational {static_cast<unsigned>(session.fps), session.fps >= 1000 ? 1000U : 1U};
     }
+    const auto persistence_watch {DD_DATA.persistence_watch};
+#ifdef SUNSHINE_TESTS
+    const auto settle_delay {DD_DATA.test_retry_interval.value_or(VIRTUAL_DISPLAY_SETTLE_DELAY)};
+    const auto api_retry_delay {DD_DATA.test_retry_interval.value_or(VIRTUAL_DISPLAY_API_RETRY_DELAY)};
+#else
+    const auto settle_delay {VIRTUAL_DISPLAY_SETTLE_DELAY};
+    const auto api_retry_delay {VIRTUAL_DISPLAY_API_RETRY_DELAY};
+#endif
     BOOST_LOG(info) << "Virtual display requested configuration " << toJson(expected);
-    return DD_DATA.sm_instance->execute([config = *config, expected](auto &settings_iface, auto &stop_token) {
+    return DD_DATA.sm_instance->execute([config = *config, expected, ephemeral_display, persistence_watch, settle_delay, api_retry_delay](auto &settings_iface, auto &stop_token) {
       using enum SettingsManagerInterface::ApplyResult;
       stop_token.requestStop();
       const bool exclusive = config.m_device_prep == Prep::EnsureOnlyDisplay;
       bool corrected {};
       bool mode_fallback {};
-      for (int attempt = 0; attempt < 3; ++attempt) {
+      bool persistence_reset {};
+      int api_unavailable_retries {};
+      int layout_attempts {};
+      while (layout_attempts < MAX_VIRTUAL_DISPLAY_LAYOUT_ATTEMPTS) {
         auto request = corrected ? expected : config;
         if (mode_fallback) {
           request.m_resolution.reset();
@@ -1124,8 +1358,9 @@ namespace display_device {
         }
         const auto result {settings_iface.applySettings(request)};
         if (result == Ok) {
+          ++layout_attempts;
           const bool initial_ok = !exclusive || is_exclusive_layout(settings_iface.enumAvailableDevices(), config.m_device_id);
-          std::this_thread::sleep_for(200ms);
+          std::this_thread::sleep_for(settle_delay);
           const auto devices = settings_iface.enumAvailableDevices();
           if (!initial_ok || (exclusive && !is_exclusive_layout(devices, config.m_device_id))) {
             continue;
@@ -1136,22 +1371,60 @@ namespace display_device {
           }
           BOOST_LOG(info) << "Virtual display observed display " << toJson(*target);
           if (!mode_fallback && !matches_virtual_mode(expected, *target->m_info)) {
-            if (!corrected && attempt < 2) {
+            if (!corrected && layout_attempts < MAX_VIRTUAL_DISPLAY_LAYOUT_ATTEMPTS) {
               corrected = true;
               BOOST_LOG(warning) << "Virtual display mode changed during setup. Reapplying requested configuration once.";
               continue;
             }
             BOOST_LOG(warning) << "Virtual display mode still differs from request. Continuing with the available mode.";
           }
+#ifdef _WIN32
+          if (ephemeral_display && persistence_watch) {
+            if (const auto initial_ids {load_persisted_initial_ids(persistence_watch)};
+                initial_ids && all_ephemeral_virtual_displays(*initial_ids, config.m_device_id, devices)) {
+              BOOST_LOG(info) << "Clearing display persistence because initial topology only references the ephemeral virtual display: "
+                              << toJson(*initial_ids, JSON_COMPACT);
+              if (!settings_iface.resetPersistence()) {
+                BOOST_LOG(warning) << "Failed to clear ephemeral virtual display persistence.";
+              }
+            }
+          }
+#endif
           if (exclusive) {
             BOOST_LOG(info) << "Verified exclusive virtual display layout for " << config.m_device_id;
           }
           return true;
         } else if (result == DisplayModePrepFailed && !mode_fallback && (request.m_resolution || request.m_refresh_rate)) {
+          ++layout_attempts;
           mode_fallback = true;
           BOOST_LOG(warning) << "Virtual display rejected the requested resolution or refresh rate. Retrying with the monitor's current mode.";
+        } else if (result == DevicePrepFailed && !persistence_reset) {
+#ifdef _WIN32
+          const auto devices {settings_iface.enumAvailableDevices()};
+          if (const auto initial_ids {load_persisted_initial_ids(persistence_watch)};
+              initial_ids && initial_devices_all_missing(*initial_ids, devices)) {
+            persistence_reset = true;
+            BOOST_LOG(warning) << "Persisted initial display topology references no currently available devices ("
+                               << toJson(*initial_ids, JSON_COMPACT)
+                               << "). Resetting stale display persistence and retrying virtual display setup.";
+            if (settings_iface.resetPersistence()) {
+              continue;
+            }
+            BOOST_LOG(error) << "Failed to reset stale display persistence during virtual display setup.";
+          }
+#endif
+          BOOST_LOG(error) << "Failed to apply virtual display configuration: " << apply_result_name(result);
+          return false;
         } else if (result == ApiTemporarilyUnavailable) {
-          std::this_thread::sleep_for(200ms);
+          if (++api_unavailable_retries >= MAX_VIRTUAL_DISPLAY_API_UNAVAILABLE_RETRIES) {
+            BOOST_LOG(error) << "Display configuration API remained temporarily unavailable after " << api_unavailable_retries
+                             << " attempts (Windows may be on the lock screen, secure desktop/UAC, or switching display state).";
+            return false;
+          }
+          if (api_unavailable_retries == 1) {
+            BOOST_LOG(warning) << "Display configuration API is temporarily unavailable while setting up virtual display. Waiting and retrying.";
+          }
+          std::this_thread::sleep_for(api_retry_delay);
         } else {
           BOOST_LOG(error) << "Failed to apply virtual display configuration: " << apply_result_name(result);
           return false;
