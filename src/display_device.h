@@ -7,6 +7,7 @@
 // standard includes
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -260,5 +261,17 @@ namespace display_device {
    * @brief Stop the revert scheduler and drop the test settings manager.
    */
   void test_reset_display_device();
+
+  /**
+   * @brief Wrap a settings manager so desktop-sensitive display calls run through a custom desktop runner.
+   *
+   * @param manager Inner settings manager to decorate.
+   * @param runner Synchronization wrapper invoked around desktop-sensitive display calls.
+   * @return Wrapped settings manager, or nullptr when `manager` is null.
+   */
+  [[nodiscard]] std::unique_ptr<SettingsManagerInterface> test_wrap_with_desktop_runner(
+    std::unique_ptr<SettingsManagerInterface> manager,
+    std::function<void(const std::function<void()> &)> runner
+  );
 #endif
 }  // namespace display_device

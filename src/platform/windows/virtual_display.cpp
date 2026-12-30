@@ -4,6 +4,7 @@
  */
 #include "virtual_display.h"
 
+#include "misc.h"
 #include "src/display_device.h"
 #include "src/logging.h"
 #include "src/utility.h"
@@ -334,37 +335,42 @@ namespace VDISPLAY {
   }
 
   LONG changeDisplaySettings(const wchar_t *device_name, int width, int height, int refresh_rate) {
-    DEVMODEW device_mode {};
-    device_mode.dmSize = sizeof(device_mode);
+    LONG result {ERROR_INVALID_PARAMETER};
+    platf::run_on_input_desktop([&]() {
+      DEVMODEW device_mode {};
+      device_mode.dmSize = sizeof(device_mode);
 
-    if (!EnumDisplaySettingsW(device_name, ENUM_CURRENT_SETTINGS, &device_mode)) {
-      return ERROR_INVALID_PARAMETER;
-    }
-
-    DWORD target_refresh_rate = refresh_rate / 1000;
-    DWORD fallback_refresh_rate = target_refresh_rate;
-
-    if (refresh_rate % 1000) {
-      if (refresh_rate % 1000 >= 900) {
-        ++target_refresh_rate;
-      } else {
-        ++fallback_refresh_rate;
+      if (!EnumDisplaySettingsW(device_name, ENUM_CURRENT_SETTINGS, &device_mode)) {
+        result = ERROR_INVALID_PARAMETER;
+        return;
       }
-    } else if (fallback_refresh_rate > 1) {
-      --fallback_refresh_rate;
-    }
 
-    device_mode.dmPelsWidth = width;
-    device_mode.dmPelsHeight = height;
-    device_mode.dmDisplayFrequency = target_refresh_rate;
-    device_mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+      DWORD target_refresh_rate = refresh_rate / 1000;
+      DWORD fallback_refresh_rate = target_refresh_rate;
 
-    auto result = ChangeDisplaySettingsExW(device_name, &device_mode, nullptr, 0, nullptr);
-    if (result == ERROR_SUCCESS) {
-      return result;
-    }
+      if (refresh_rate % 1000) {
+        if (refresh_rate % 1000 >= 900) {
+          ++target_refresh_rate;
+        } else {
+          ++fallback_refresh_rate;
+        }
+      } else if (fallback_refresh_rate > 1) {
+        --fallback_refresh_rate;
+      }
 
-    device_mode.dmDisplayFrequency = fallback_refresh_rate;
-    return ChangeDisplaySettingsExW(device_name, &device_mode, nullptr, 0, nullptr);
+      device_mode.dmPelsWidth = width;
+      device_mode.dmPelsHeight = height;
+      device_mode.dmDisplayFrequency = target_refresh_rate;
+      device_mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+
+      result = ChangeDisplaySettingsExW(device_name, &device_mode, nullptr, 0, nullptr);
+      if (result == ERROR_SUCCESS) {
+        return;
+      }
+
+      device_mode.dmDisplayFrequency = fallback_refresh_rate;
+      result = ChangeDisplaySettingsExW(device_name, &device_mode, nullptr, 0, nullptr);
+    });
+    return result;
   }
 }  // namespace VDISPLAY

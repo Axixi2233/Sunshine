@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <format>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 // lib includes
@@ -21,6 +22,9 @@
 // local includes
 #include <src/config.h>
 #include <src/display_device.h>
+#ifdef _WIN32
+  #include <src/platform/windows/misc.h>
+#endif
 #include <src/rtsp.h>
 
 namespace {
@@ -1297,5 +1301,80 @@ TEST(DisplayDeviceRevert, DiscardsUnrecoverableStalePersistenceWithoutForcingExt
   EXPECT_EQ(manager_ptr->progress().revert_calls, 2);
   EXPECT_EQ(manager_ptr->reset_calls, 0);
   EXPECT_TRUE(wait_until_revert_stops());
+}
+#endif
+
+TEST(DisplayDeviceDesktopSync, DelegatesDesktopSensitiveCallsThroughRunner) {
+  EXPECT_EQ(display_device::test_wrap_with_desktop_runner(nullptr, {}), nullptr);
+
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto inner {std::make_unique<scripted_virtual_display_manager_t>(persistence)};
+  auto *inner_ptr {inner.get()};
+  inner_ptr->set_devices({
+    {
+      .m_device_id = "virtual",
+      .m_display_name = R"(\\.\DISPLAY31)",
+      .m_friendly_name = "Desktop",
+      .m_info = display_device::EnumeratedDevice::Info {.m_primary = true},
+    },
+  });
+  inner_ptr->apply_outcomes = {scripted_virtual_display_manager_t::ApplyResult::ApiTemporarilyUnavailable};
+  inner_ptr->set_keep_pending(false);
+
+  int runner_calls {0};
+  auto wrapped {display_device::test_wrap_with_desktop_runner(
+    std::move(inner),
+    [&runner_calls](const std::function<void()> &fn) {
+      ++runner_calls;
+      fn();
+    }
+  )};
+  ASSERT_NE(wrapped, nullptr);
+
+  const auto devices {wrapped->enumAvailableDevices()};
+  ASSERT_EQ(devices.size(), 1U);
+  EXPECT_EQ(devices.front().m_device_id, "virtual");
+  EXPECT_EQ(runner_calls, 1);
+
+  EXPECT_EQ(wrapped->applySettings(display_device::SingleDisplayConfiguration {}), scripted_virtual_display_manager_t::ApplyResult::ApiTemporarilyUnavailable);
+  EXPECT_EQ(runner_calls, 2);
+
+  EXPECT_EQ(wrapped->revertSettings(), scripted_virtual_display_manager_t::RevertResult::Ok);
+  EXPECT_EQ(runner_calls, 3);
+
+  // Read-only display name lookup and persistence reset do not need input-desktop switching.
+  EXPECT_EQ(wrapped->getDisplayName("virtual"), "virtual");
+  EXPECT_TRUE(wrapped->resetPersistence());
+  EXPECT_EQ(runner_calls, 3);
+  EXPECT_EQ(inner_ptr->reset_calls, 1);
+
+  // A null runner falls back cleanly to inline execution.
+  auto inline_inner {std::make_unique<scripted_virtual_display_manager_t>(persistence)};
+  inline_inner->set_devices({{.m_device_id = "inline"}});
+  inline_inner->apply_outcomes = {scripted_virtual_display_manager_t::ApplyResult::Ok};
+  inline_inner->set_keep_pending(false);
+  auto inline_wrapped {display_device::test_wrap_with_desktop_runner(std::move(inline_inner), {})};
+  ASSERT_NE(inline_wrapped, nullptr);
+  EXPECT_EQ(inline_wrapped->enumAvailableDevices().size(), 1U);
+  EXPECT_EQ(inline_wrapped->applySettings(display_device::SingleDisplayConfiguration {}), scripted_virtual_display_manager_t::ApplyResult::Ok);
+  EXPECT_EQ(inline_wrapped->revertSettings(), scripted_virtual_display_manager_t::RevertResult::Ok);
+}
+
+#ifdef _WIN32
+TEST(DisplayDeviceDesktopSync, RunsCallbackAndPropagatesExceptionOnInputDesktop) {
+  EXPECT_NO_THROW(platf::run_on_input_desktop({}));
+
+  bool executed {false};
+  platf::run_on_input_desktop([&executed]() {
+    executed = true;
+  });
+  EXPECT_TRUE(executed);
+
+  EXPECT_THROW(
+    platf::run_on_input_desktop([]() {
+      throw std::runtime_error {"desktop runner error"};
+    }),
+    std::runtime_error
+  );
 }
 #endif

@@ -53,6 +53,20 @@ namespace platf {
   HDESK syncThreadDesktop();
 
   /**
+   * @brief Run synchronous work on the currently active Windows input desktop.
+   *
+   * When the calling thread is already attached to the active input desktop (or the input desktop
+   * cannot be opened), the callback runs inline on the calling thread. When the active input
+   * desktop differs (for example, `Winlogon` on the lock/login screen or a UAC secure desktop
+   * while running as `SYSTEM`), the callback executes synchronously on a short-lived worker thread
+   * attached to that desktop so display configuration APIs succeed without altering the caller
+   * thread's desktop.
+   *
+   * @param callback Synchronous work to run on the active input desktop.
+   */
+  void run_on_input_desktop(const std::function<void()> &callback);
+
+  /**
    * @brief Read the current Windows high-resolution performance counter.
    *
    * @return Raw QPC tick value from `QueryPerformanceCounter`.

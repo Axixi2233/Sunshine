@@ -16,6 +16,7 @@
 #include <regex>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 // lib includes
@@ -33,6 +34,7 @@
 
 // platform-specific includes
 #ifdef _WIN32
+  #include "platform/windows/misc.h"
   #include <display_device/windows/json.h>
   #include <display_device/windows/settings_manager.h>
   #include <display_device/windows/win_api_layer.h>
@@ -739,6 +741,95 @@ namespace display_device {
     }
 #endif
 
+#if defined(_WIN32) || defined(SUNSHINE_TESTS)
+    /**
+     * @brief Settings manager wrapper that runs desktop-sensitive Windows display APIs on the active input desktop.
+     *
+     * When Sunshine runs as a `SYSTEM` service while Windows shows `WinSta0\Winlogon` (login/lock screen)
+     * or a UAC secure desktop, `SetDisplayConfig` and `EnumDisplayMonitors` fail from `WinSta0\Default`.
+     * Delegating those calls through `runner` ensures they execute on the active input desktop.
+     */
+    class desktop_synced_settings_manager_t final: public SettingsManagerInterface {
+    public:
+      using runner_fn_t = std::function<void(const std::function<void()> &)>;  ///< Wrapper that executes synchronous display work on the active input desktop.
+
+      /**
+       * @brief Construct a desktop-synchronized wrapper around an existing settings manager.
+       *
+       * @param inner Underlying settings manager performing display operations.
+       * @param runner Execution wrapper that binds desktop-sensitive calls to the active input desktop.
+       */
+      desktop_synced_settings_manager_t(std::unique_ptr<SettingsManagerInterface> inner, runner_fn_t runner):
+          inner {std::move(inner)},
+          runner {std::move(runner)} {}
+
+      /**
+       * @copydoc SettingsManagerInterface::enumAvailableDevices
+       */
+      [[nodiscard]] EnumeratedDeviceList enumAvailableDevices() const override {
+        return run([this]() {
+          return inner->enumAvailableDevices();
+        });
+      }
+
+      /**
+       * @copydoc SettingsManagerInterface::getDisplayName
+       */
+      [[nodiscard]] std::string getDisplayName(const std::string &device_id) const override {
+        return inner->getDisplayName(device_id);
+      }
+
+      /**
+       * @copydoc SettingsManagerInterface::applySettings
+       */
+      [[nodiscard]] ApplyResult applySettings(const SingleDisplayConfiguration &config) override {
+        return run([this, &config]() {
+          return inner->applySettings(config);
+        });
+      }
+
+      /**
+       * @copydoc SettingsManagerInterface::revertSettings
+       */
+      [[nodiscard]] RevertResult revertSettings() override {
+        return run([this]() {
+          return inner->revertSettings();
+        });
+      }
+
+      /**
+       * @copydoc SettingsManagerInterface::resetPersistence
+       */
+      [[nodiscard]] bool resetPersistence() override {
+        return inner->resetPersistence();
+      }
+
+    private:
+      /**
+       * @brief Execute a callable through the configured desktop runner, or inline when unset.
+       *
+       * @tparam Fn Zero-argument callable type.
+       * @param fn Operation to invoke.
+       * @return Value returned by `fn`.
+       */
+      template<typename Fn>
+      [[nodiscard]] auto run(Fn &&fn) const -> std::decay_t<decltype(fn())> {
+        if (!runner) {
+          return fn();
+        }
+
+        std::optional<std::decay_t<decltype(fn())>> result;
+        runner([&]() {
+          result.emplace(fn());
+        });
+        return std::move(*result);
+      }
+
+      std::unique_ptr<SettingsManagerInterface> inner;  ///< Wrapped settings manager instance.
+      runner_fn_t runner;  ///< Active input desktop execution wrapper.
+    };
+#endif
+
     /**
      * @brief Construct a settings manager interface to manage display device settings.
      * @param persistence_filepath File location for saving persistent state.
@@ -748,14 +839,15 @@ namespace display_device {
     std::unique_ptr<SettingsManagerInterface> make_settings_manager([[maybe_unused]] const std::filesystem::path &persistence_filepath, [[maybe_unused]] const config::video_t &video_config) {
       DD_DATA.persistence_watch.reset();
 #ifdef _WIN32
-      return std::make_unique<SettingsManager>(
+      auto manager {std::make_unique<SettingsManager>(
         std::make_shared<WinDisplayDevice>(std::make_shared<WinApiLayer>(), false),
         std::make_shared<sunshine_audio_context_t>(),
         std::make_unique<PersistentState>(make_persistence_watch(persistence_filepath)),
         WinWorkarounds {
           .m_hdr_blank_delay = video_config.dd.wa.hdr_toggle_delay != std::chrono::milliseconds::zero() ? std::make_optional(video_config.dd.wa.hdr_toggle_delay) : std::nullopt
         }
-      );
+      )};
+      return std::make_unique<desktop_synced_settings_manager_t>(std::move(manager), platf::run_on_input_desktop);
 #elif defined(__APPLE__)
       return std::make_unique<MacSettingsManager>(
         std::make_shared<MacDisplayDevice>(std::make_shared<MacApiLayer>()),
@@ -1579,6 +1671,16 @@ namespace display_device {
     DD_DATA.sm_instance.reset();
     DD_DATA.persistence_watch.reset();
     DD_DATA.test_retry_interval.reset();
+  }
+
+  std::unique_ptr<SettingsManagerInterface> test_wrap_with_desktop_runner(
+    std::unique_ptr<SettingsManagerInterface> manager,
+    std::function<void(const std::function<void()> &)> runner
+  ) {
+    if (!manager) {
+      return nullptr;
+    }
+    return std::make_unique<desktop_synced_settings_manager_t>(std::move(manager), std::move(runner));
   }
 #endif
 }  // namespace display_device

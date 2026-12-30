@@ -7,12 +7,14 @@
 #include <array>
 #include <csignal>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <iomanip>
 #include <iterator>
 #include <set>
 #include <sstream>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 // lib includes
@@ -289,6 +291,90 @@ namespace platf {
     CloseDesktop(hDesk);
 
     return hDesk;
+  }
+
+  namespace {
+    /**
+     * @brief Retrieve the Windows desktop name associated with a desktop handle.
+     *
+     * @param desktop Desktop handle to inspect.
+     * @return Wide-string desktop name, or an empty string if the query fails.
+     */
+    std::wstring get_desktop_name(HDESK desktop) {
+      if (!desktop) {
+        return {};
+      }
+
+      DWORD bytes_needed {0};
+      GetUserObjectInformationW(desktop, UOI_NAME, nullptr, 0, &bytes_needed);
+      if (bytes_needed == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+        return {};
+      }
+
+      std::wstring name((bytes_needed + sizeof(wchar_t) - 1) / sizeof(wchar_t), L'\0');
+      if (!GetUserObjectInformationW(desktop, UOI_NAME, name.data(), static_cast<DWORD>(name.size() * sizeof(wchar_t)), &bytes_needed)) {
+        return {};
+      }
+
+      while (!name.empty() && name.back() == L'\0') {
+        name.pop_back();
+      }
+      return name;
+    }
+  }  // namespace
+
+  /**
+   * @brief Run synchronous work on the currently active Windows input desktop.
+   */
+  void run_on_input_desktop(const std::function<void()> &callback) {
+    if (!callback) {
+      return;
+    }
+
+    const auto input_desk = OpenInputDesktop(DF_ALLOWOTHERACCOUNTHOOK, FALSE, GENERIC_ALL);
+    if (!input_desk) {
+      const auto err = GetLastError();
+      BOOST_LOG(debug) << "Failed to open input desktop [0x"sv << util::hex(err).to_string_view()
+                       << "]; running display operation on current thread desktop."sv;
+      callback();
+      return;
+    }
+
+    auto close_input_desk = util::fail_guard([input_desk]() {
+      CloseDesktop(input_desk);
+    });
+
+    const auto current_name = get_desktop_name(GetThreadDesktop(GetCurrentThreadId()));
+    const auto input_name = get_desktop_name(input_desk);
+    if (!current_name.empty() && !input_name.empty() && _wcsicmp(current_name.c_str(), input_name.c_str()) == 0) {
+      CloseDesktop(input_desk);
+      close_input_desk.disable();
+      callback();
+      return;
+    }
+
+    BOOST_LOG(debug) << "Running display operation on active input desktop '"sv
+                     << utf_utils::to_utf8(input_name) << "' (current desktop: '"sv
+                     << utf_utils::to_utf8(current_name) << "')."sv;
+
+    std::exception_ptr captured_exception;
+    std::thread worker([&callback, input_desk, &captured_exception]() {
+      if (!SetThreadDesktop(input_desk)) {
+        const auto err = GetLastError();
+        BOOST_LOG(warning) << "Failed to attach worker thread to input desktop [0x"sv
+                           << util::hex(err).to_string_view() << "]; continuing on default desktop."sv;
+      }
+      try {
+        callback();
+      } catch (...) {
+        captured_exception = std::current_exception();
+      }
+    });
+    worker.join();
+
+    if (captured_exception) {
+      std::rethrow_exception(captured_exception);
+    }
   }
 
   std::string format_system_message(DWORD status) {
