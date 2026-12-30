@@ -110,10 +110,16 @@
                 <span>{{ $t('index.new_pre_release') }}</span>
                 <h5 class="mb-0">{{ preReleaseVersion.release.name }}</h5>
               </div>
-              <a class="btn btn-success flex-shrink-0" :href="preReleaseVersion.release.html_url" target="_blank">
-                <download :size="18" class="icon"></download>
-                {{ $t('index.download') }}
-              </a>
+              <div class="d-flex align-items-center gap-2 flex-wrap flex-shrink-0">
+                <a class="btn btn-success flex-shrink-0" :href="preReleaseVersion.release.html_url" target="_blank" rel="noopener noreferrer">
+                  <download :size="18" class="icon"></download>
+                  {{ $t('index.download') }}
+                </a>
+                <a class="btn btn-primary flex-shrink-0" :href="officialDownloadUrl" target="_blank" rel="noopener noreferrer">
+                  <external-link :size="18" class="icon"></external-link>
+                  {{ officialDownloadLabel }}
+                </a>
+              </div>
             </div>
 
             <!-- body row (full width) -->
@@ -130,10 +136,16 @@
                 <span>{{ $t('index.new_stable') }}</span>
                 <h5 class="mb-0">{{ githubVersion.release.name }}</h5>
               </div>
-              <a class="btn btn-success flex-shrink-0" :href="githubVersion.release.html_url" target="_blank">
-                <download :size="18" class="icon"></download>
-                {{ $t('index.download') }}
-              </a>
+              <div class="d-flex align-items-center gap-2 flex-wrap flex-shrink-0">
+                <a class="btn btn-success flex-shrink-0" :href="githubVersion.release.html_url" target="_blank" rel="noopener noreferrer">
+                  <download :size="18" class="icon"></download>
+                  {{ $t('index.download') }}
+                </a>
+                <a class="btn btn-primary flex-shrink-0" :href="officialDownloadUrl" target="_blank" rel="noopener noreferrer">
+                  <external-link :size="18" class="icon"></external-link>
+                  {{ officialDownloadLabel }}
+                </a>
+              </div>
             </div>
 
             <!-- body row (full width) -->
@@ -185,6 +197,7 @@
 
   console.log("Hello, Sunshine!")
   const githubRepoApi = "https://api.github.com/repos/Axixi2233/Sunshine";
+  const officialDownloadUrl = "https://www.axixi.top/products/starcore/#downloads";
   let app = createApp({
     components: {
       Navbar,
@@ -207,6 +220,7 @@
         githubVersion: null,
         notifyPreReleases: false,
         preReleaseVersion: null,
+        officialDownloadUrl,
         loading: true,
         logs: null,
         platform: "",
@@ -278,6 +292,17 @@
       buildVersionIsDirty() {
         return this.version.version?.split(".").length === 5 &&
           this.version.version.indexOf("dirty") !== -1
+      },
+      /**
+       * @brief Build a localized label for the official homepage download button using existing locale keys.
+       * @returns Localized label such as "官网下载" or "Website Download".
+       */
+      officialDownloadLabel() {
+        const website = this.$t('featured.website');
+        const download = this.$t('index.download');
+        return /[\u3400-\u9fff]$/.test(website) && /^[\u3400-\u9fff]/.test(download)
+          ? `${website}${download}`
+          : `${website} ${download}`;
       },
       /** Parse the text errors, calculating the text, the timestamp and the level */
       fancyLogs() {

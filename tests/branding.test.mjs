@@ -85,6 +85,21 @@ test('Windows and web icons share valid multi-resolution ICO data', () => {
   }
 });
 
+test('release update banners offer both GitHub and StarCore homepage downloads', () => {
+  const web = new URL('../src_assets/common/assets/web/', import.meta.url);
+  const page = readFileSync(new URL('index.html', web), 'utf8');
+  const en = JSON.parse(readFileSync(new URL('public/assets/locale/en.json', web), 'utf8'));
+  const zh = JSON.parse(readFileSync(new URL('public/assets/locale/zh.json', web), 'utf8'));
+
+  assert.match(page, /const officialDownloadUrl = "https:\/\/www\.axixi\.top\/products\/starcore\/#downloads";/);
+  assert.match(page, /:href="preReleaseVersion\.release\.html_url"[\s\S]*?:href="officialDownloadUrl"/);
+  assert.match(page, /:href="githubVersion\.release\.html_url"[\s\S]*?:href="officialDownloadUrl"/);
+  assert.equal(en.featured.website, 'Website');
+  assert.equal(en.index.download, 'Download');
+  assert.equal(zh.featured.website, '官网');
+  assert.equal(zh.index.download, '下载');
+});
+
 test('release version and visible Windows identity are updated without renaming the executable', () => {
   const cmake = readFileSync(new URL('../CMakeLists.txt', import.meta.url), 'utf8');
   const resource = readFileSync(new URL('../src/platform/windows/windows.rc', import.meta.url), 'utf8');
